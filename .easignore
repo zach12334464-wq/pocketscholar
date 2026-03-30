@@ -1,0 +1,13 @@
+.expo/
+.idea/
+.vscode/
+node_modules/
+dist/
+web-build/
+android/
+ios/
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.env*.local
