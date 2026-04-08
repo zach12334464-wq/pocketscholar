@@ -1,8 +1,11 @@
-# Fix Styles Crash - Complete
+# APK Build Fix TODO
 
-✅ All three files fixed:
-- app/onboarding.tsx: Removed useMemo/colors hook, hardcoded colors.
-- app/ask.tsx: Removed useMemo/colors hook, hardcoded colors.
-- app/encyclopedia.tsx: Removed useMemo/colors hook, hardcoded all colors.
+## Steps:
+- [x] Create android/gradle.properties with newArchEnabled=true
+- [x] Update .github/workflows/build.yml to use cloud EAS build (optimized with expo-github-action, caching)
+- [ ] User configures EXPO_TOKEN in GitHub repo secrets
+- [ ] Test: Trigger GH workflow on master push or run `npm run eas:build:apk` locally
+- [ ] Verify APK build succeeds and artifact uploads
 
-Ready for EAS update.
+## Next:
+User: Add EXPO_TOKEN secret to GitHub repo → push to master → check Actions tab for APK download.
