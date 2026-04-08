@@ -1,26 +1,25 @@
-import { Stack, router, usePathname } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Animated, Image, Modal, Pressable, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { router, Stack, useGlobalSearchParams, usePathname } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Modal, PanResponder, Pressable, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { SplashExperience } from './splash';
-import { getAppConnectivityMode } from '../lib/appMode';
+
+import { getAppConnectivityMode, setAppConnectivityMode, subscribeToAppConnectivityMode, type AppConnectivityMode } from '../lib/appMode';
 import { deleteChatThread, ensureFreshChatThread, getChatThreads, StoredChatFeature, StoredChatThread } from '../lib/chatHistory';
+import { downloadLatestOnDeviceMiniModelUpdate, getOnDeviceMiniModelUpdateInfo } from '../lib/onDeviceMiniModel';
 import { supabase } from '../lib/supabase';
+import { useAppDialog } from '../lib/useAppDialog';
+import { useOfflineAiStatus } from '../lib/useOfflineAiStatus';
+import { useAppTheme } from '../lib/themeEngine';
+import { SplashExperience } from './splash';
 
 export const unstable_settings = {
   initialRouteName: 'splash',
 };
 
 const DRAWER_WIDTH = 300;
-
-const SCREENS = [
-  { name: 'index', label: 'Chat', symbol: '\u2726' },
-  { name: 'ask', label: 'Ask', symbol: '\u25c9' },
-  { name: 'quiz', label: 'Quiz', symbol: '\u229e' },
-  { name: 'explore', label: 'Explore', symbol: '\u25ce' },
-  { name: 'library', label: 'Library', symbol: '\u25a3' },
-  { name: 'settings', label: 'Settings', symbol: '\u2699' },
-] as const;
+const EDGE_SWIPE_WIDTH = 28;
+const OPEN_GESTURE_DISTANCE = 38;
+const CLOSE_GESTURE_DISTANCE = 44;
 
 function formatTimeAgo(value: string) {
   const diffMs = Date.now() - new Date(value).getTime();
@@ -36,6 +35,10 @@ function formatTimeAgo(value: string) {
   }
 
   const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) {
+    return 'Yesterday';
+  }
+
   if (diffDays < 7) {
     return `${diffDays}d ago`;
   }
@@ -49,24 +52,30 @@ function getThreadPreviewTitle(thread: StoredChatThread) {
 }
 
 export default function Layout() {
+  const { colors, mode } = useAppTheme();
+  const themeStyles = useMemo(() => createStyles(colors), [colors]);
+  const styles = themeStyles;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [connectivityMode, setConnectivityMode] = useState<AppConnectivityMode>('online');
   const [sessionEmail, setSessionEmail] = useState<string | null>(null);
-  const [connectivityMode, setConnectivityMode] = useState<'online' | 'offline'>('online');
   const [showLaunchSplash, setShowLaunchSplash] = useState(true);
   const [drawerThreads, setDrawerThreads] = useState<StoredChatThread[]>([]);
+  const updatePromptedRef = useRef(false);
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
   const pathname = usePathname();
+  const params = useGlobalSearchParams<{ threadId?: string }>();
+  const { showDialog, dialogNode } = useAppDialog();
   const isAuthRoute = pathname === '/auth';
   const isSplashRoute = pathname === '/splash';
+  const isOfflineAiSetupRoute = pathname === '/offline-ai-setup';
   const isOnboardingRoute = pathname === '/onboarding';
-  const hideShell = isAuthRoute || isSplashRoute || isOnboardingRoute;
+  const hideShell = isAuthRoute || isSplashRoute || isOfflineAiSetupRoute || isOnboardingRoute;
+  const offlineAi = useOfflineAiStatus();
   const activeRoute = pathname === '/' ? 'index' : pathname.split('/')[1] || 'index';
-  const isOnline = connectivityMode === 'online';
-  const activeChatFeature = useMemo<StoredChatFeature | null>(() => {
-    if (activeRoute === 'index') return 'notebook';
-    if (activeRoute === 'ask') return 'ask';
-    return null;
-  }, [activeRoute]);
+  /** Main chat history in this app is always notebook; drawer loads it on every screen. */
+  const drawerChatFeature: StoredChatFeature = 'notebook';
+  const activeDrawerThreadId =
+    activeRoute === 'index' && typeof params.threadId === 'string' ? params.threadId : '';
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -85,39 +94,91 @@ export default function Layout() {
   }, []);
 
   useEffect(() => {
-    const refreshConnectivity = async () => {
-      const mode = await getAppConnectivityMode();
-      setConnectivityMode(mode);
-    };
+    let active = true;
 
-    refreshConnectivity();
-    const subscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        refreshConnectivity();
+    getAppConnectivityMode()
+      .then((mode) => {
+        if (active) {
+          setConnectivityMode(mode);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setConnectivityMode('online');
+        }
+      });
+
+    const unsubscribeMode = subscribeToAppConnectivityMode((mode) => {
+      if (active) {
+        setConnectivityMode(mode);
       }
     });
 
     return () => {
-      subscription.remove();
+      active = false;
+      unsubscribeMode();
     };
-  }, []);
+  }, [offlineAi.installed, offlineAi.ready]);
 
   useEffect(() => {
-    getAppConnectivityMode().then(setConnectivityMode).catch(() => {});
+    if (connectivityMode !== 'offline' || offlineAi.ready) {
+      return;
+    }
+
+    setAppConnectivityMode('online').catch(() => {});
+    setConnectivityMode('online');
+  }, [connectivityMode, offlineAi.ready]);
+
+  useEffect(() => {
     setMenuOpen(false);
     slideAnim.setValue(-DRAWER_WIDTH);
   }, [pathname, slideAnim]);
 
   useEffect(() => {
-    if (!menuOpen || !activeChatFeature) {
-      setDrawerThreads([]);
+    if (!menuOpen) {
       return;
     }
 
-    getChatThreads(activeChatFeature).then(setDrawerThreads).catch(() => setDrawerThreads([]));
-  }, [menuOpen, activeChatFeature]);
+    getChatThreads(drawerChatFeature).then(setDrawerThreads).catch(() => setDrawerThreads([]));
+  }, [menuOpen, drawerChatFeature]);
 
-  const openMenu = () => {
+  useEffect(() => {
+    if (showLaunchSplash || updatePromptedRef.current) {
+      return;
+    }
+
+    getOnDeviceMiniModelUpdateInfo()
+      .then((info) => {
+        if (!info.updateAvailable || updatePromptedRef.current) {
+          return;
+        }
+        updatePromptedRef.current = true;
+        showDialog({
+          title: 'Offline AI update available',
+          message: `${info.detail} Download the newer offline model now?`,
+          actions: [
+            { label: 'Later' },
+            {
+              label: 'Download Update',
+              variant: 'primary',
+              onPress: async () => {
+                try {
+                  await downloadLatestOnDeviceMiniModelUpdate();
+                } catch (error) {
+                  showDialog({
+                    title: 'Update failed',
+                    message: error instanceof Error ? error.message : 'The offline AI update could not start.',
+                  });
+                }
+              },
+            },
+          ],
+        });
+      })
+      .catch(() => {});
+  }, [showDialog, showLaunchSplash]);
+
+  const openMenu = useCallback(() => {
     if (hideShell) return;
 
     setMenuOpen(true);
@@ -126,15 +187,15 @@ export default function Layout() {
       duration: 220,
       useNativeDriver: true,
     }).start();
-  };
+  }, [hideShell, slideAnim]);
 
-  const closeMenu = () => {
+  const closeMenu = useCallback(() => {
     Animated.timing(slideAnim, {
       toValue: -DRAWER_WIDTH,
       duration: 180,
       useNativeDriver: true,
     }).start(() => setMenuOpen(false));
-  };
+  }, [slideAnim]);
 
   const navigate = (name: string) => {
     closeMenu();
@@ -143,187 +204,337 @@ export default function Layout() {
 
   const navigateToChatThread = (feature: StoredChatFeature, threadId: string) => {
     closeMenu();
-    const basePath = feature === 'notebook' ? '/' : '/ask';
-    router.replace(`${basePath}?threadId=${encodeURIComponent(threadId)}&nonce=${Date.now()}` as never);
+    if (feature !== 'notebook') {
+      return;
+    }
+
+    router.replace(`/?threadId=${encodeURIComponent(threadId)}&nonce=${Date.now()}` as never);
   };
 
   const handleDrawerNewChat = async () => {
-    if (!activeChatFeature) return;
-
     closeMenu();
-    const basePath = activeChatFeature === 'notebook' ? '/' : '/ask';
-    router.replace(`${basePath}?threadAction=new&nonce=${Date.now()}` as never);
+    router.replace(`/?threadAction=new&nonce=${Date.now()}` as never);
   };
 
   const handleDeleteDrawerThread = async (threadId: string) => {
-    if (!activeChatFeature) return;
-
-    const updated = await deleteChatThread(activeChatFeature, threadId);
+    const updated = await deleteChatThread(drawerChatFeature, threadId);
     if (updated.length === 0) {
-      const chatState = await ensureFreshChatThread(activeChatFeature);
+      const chatState = await ensureFreshChatThread(drawerChatFeature);
       setDrawerThreads(chatState.threads);
-      const basePath = activeChatFeature === 'notebook' ? '/' : '/ask';
-      router.replace(`${basePath}?threadId=${encodeURIComponent(chatState.activeThread.id)}&nonce=${Date.now()}` as never);
+      router.replace(`/?threadId=${encodeURIComponent(chatState.activeThread.id)}&nonce=${Date.now()}` as never);
       return;
     }
 
     setDrawerThreads(updated);
-    const basePath = activeChatFeature === 'notebook' ? '/' : '/ask';
-    router.replace(`${basePath}?threadId=${encodeURIComponent(updated[0].id)}&nonce=${Date.now()}` as never);
+    router.replace(`/?threadId=${encodeURIComponent(updated[0].id)}&nonce=${Date.now()}` as never);
+  };
+
+  const confirmDeleteDrawerThread = (thread: StoredChatThread) => {
+    showDialog({
+      title: 'Delete chat?',
+      message: `Remove "${getThreadPreviewTitle(thread)}" from your ${thread.feature === 'notebook' ? 'Notebook' : 'Ask'} history?`,
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: 'Delete',
+          variant: 'danger',
+          onPress: async () => {
+            await handleDeleteDrawerThread(thread.id);
+          },
+        },
+      ],
+    });
   };
 
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     closeMenu();
+    router.replace('/auth' as never);
   };
+
+  const edgeSwipeResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_event, gestureState) =>
+          !menuOpen &&
+          !hideShell &&
+          Math.abs(gestureState.dy) < 18 &&
+          gestureState.dx > 12,
+        onPanResponderRelease: (_event, gestureState) => {
+          if (gestureState.dx > OPEN_GESTURE_DISTANCE) {
+            openMenu();
+          }
+        },
+      }),
+    [hideShell, menuOpen, openMenu]
+  );
+
+  const drawerSwipeResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_event, gestureState) =>
+          menuOpen &&
+          Math.abs(gestureState.dy) < 18 &&
+          Math.abs(gestureState.dx) > 12,
+        onPanResponderRelease: (_event, gestureState) => {
+          if (gestureState.dx < -CLOSE_GESTURE_DISTANCE) {
+            closeMenu();
+          }
+        },
+      }),
+    [menuOpen, closeMenu]
+  );
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <StatusBar barStyle="light-content" backgroundColor="#0d0d1a" />
+      <StatusBar barStyle={mode === 'light' ? 'dark-content' : 'light-content'} backgroundColor={colors.bgPrimary} />
 
       {hideShell ? null : (
-        <View style={styles.header}>
-          <TouchableOpacity onPress={openMenu} style={styles.menuBtn} hitSlop={12}>
-            <View style={styles.menuLine} />
-            <View style={styles.menuLine} />
-            <View style={styles.menuLine} />
-          </TouchableOpacity>
+        <>
+          <View style={styles.header}>
+            <TouchableOpacity onPress={openMenu} style={styles.menuBtn} hitSlop={12}>
+              <View style={styles.menuLine} />
+              <View style={styles.menuLine} />
+              <View style={styles.menuLine} />
+            </TouchableOpacity>
 
-          <View style={styles.headerCenter}>
-            <Text style={styles.headerTitle}>PocketScholar</Text>
-            <View style={styles.betaBadge}>
-              <Text style={styles.betaText}>BETA</Text>
+            <View style={styles.headerCenter}>
+              <Text style={styles.headerTitle}>PocketScholar</Text>
+              <View style={styles.headerSubtitleRow}>
+                <Text style={styles.headerSubtitle}>{activeRoute === 'index' ? 'Chat' : 'PocketScholar'}</Text>
+                <View style={styles.headerModeChip}>
+                  <View
+                    style={[
+                      styles.headerModeDot,
+                      { backgroundColor: connectivityMode === 'online' ? '#22c55e' : '#ef4444' },
+                    ]}
+                  />
+                  <Text style={styles.headerModeText}>{connectivityMode === 'online' ? 'Online' : 'Offline'}</Text>
+                </View>
+                <View style={styles.betaBadge}>
+                  <Text style={styles.betaText}>BETA</Text>
+                </View>
+              </View>
             </View>
+            <View style={styles.headerSpacer} />
           </View>
-
-          <View style={styles.headerStatus}>
-            <View style={[styles.statusDot, isOnline ? styles.statusDotOnline : styles.statusDotOffline]} />
-            <Text style={[styles.statusText, isOnline ? styles.statusTextOnline : styles.statusTextOffline]}>
-              {isOnline ? 'Online' : 'Offline'}
-            </Text>
-          </View>
-        </View>
+          {offlineAi.requiresAttention || offlineAi.downloading ? (
+            <View style={styles.offlineBanner}>
+              <Text style={styles.offlineBannerTitle}>
+                {offlineAi.repairing ? 'Offline AI unavailable' : offlineAi.downloading ? 'Offline AI is downloading' : 'Offline AI unavailable'}
+              </Text>
+              <Text style={styles.offlineBannerText}>{offlineAi.detail || offlineAi.downloadNotice}</Text>
+            </View>
+          ) : null}
+        </>
       )}
 
       <Modal visible={menuOpen && !hideShell} transparent animationType="none" onRequestClose={closeMenu}>
         <View style={styles.overlay}>
           <Pressable style={styles.backdrop} onPress={closeMenu} />
-          <Animated.View style={[styles.drawer, { transform: [{ translateX: slideAnim }] }]}>
-            <View style={styles.drawerTop}>
-              <Image source={require('../assets/logo.png')} style={styles.drawerLogo} resizeMode="contain" />
+          <Animated.View style={[styles.drawer, { transform: [{ translateX: slideAnim }] }]} {...drawerSwipeResponder.panHandlers}>
+            <View style={styles.drawerHeader}>
               <Text style={styles.drawerTitle}>PocketScholar</Text>
-              <Text style={styles.drawerEmail} numberOfLines={1}>
-                {sessionEmail ?? 'student@pocketscholar'}
-              </Text>
+              <View style={styles.drawerHeaderBadgeRow}>
+                <View
+                  style={[
+                    styles.drawerModeBadge,
+                    {
+                      borderColor: connectivityMode === 'online' ? '#166534' : '#1e1e3a',
+                      backgroundColor: connectivityMode === 'online' ? '#052e16' : '#11162a',
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.drawerModeDot,
+                      { backgroundColor: connectivityMode === 'online' ? '#22c55e' : '#6b7280' },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.drawerModeText,
+                      { color: connectivityMode === 'online' ? '#22c55e' : '#6b7280' },
+                    ]}
+                  >
+                    {connectivityMode === 'online' ? 'Online' : 'Offline'}
+                  </Text>
+                </View>
+                <View style={styles.drawerBetaBadge}>
+                  <Text style={styles.drawerBetaText}>BETA</Text>
+                </View>
+              </View>
             </View>
 
-            <View style={styles.divider} />
-
-            <View style={styles.navList}>
-              {SCREENS.map((item) => {
-                const active = activeRoute === item.name;
-                const itemFeature: StoredChatFeature | null = item.name === 'index' ? 'notebook' : item.name === 'ask' ? 'ask' : null;
-                const showChatDropdown = active && activeChatFeature === itemFeature && itemFeature !== null;
-                return (
-                  <View key={item.name}>
-                    <TouchableOpacity style={styles.navItem} onPress={() => navigate(item.name)}>
-                      <View style={[styles.navActiveBar, active && styles.navActiveBarVisible]} />
-                      <Text style={[styles.navSymbol, active && styles.navTextActive]}>{item.symbol}</Text>
-                      <Text style={[styles.navLabel, active && styles.navTextActive]}>{item.label}</Text>
-                    </TouchableOpacity>
-
-                    {showChatDropdown ? (
-                      <View style={styles.chatDropdown}>
-                        <View style={styles.chatDropdownHeader}>
-                          <Text style={styles.chatDropdownTitle}>{item.name === 'index' ? 'Notebook Chats' : 'Ask Chats'}</Text>
-                          <TouchableOpacity onPress={handleDrawerNewChat}>
-                            <Text style={styles.chatDropdownAction}>New</Text>
-                          </TouchableOpacity>
-                        </View>
-
-                        <ScrollView style={styles.chatDropdownList} contentContainerStyle={styles.chatDropdownListContent}>
-                          {drawerThreads.length === 0 ? (
-                            <Text style={styles.chatDropdownEmpty}>No previous chats yet.</Text>
-                          ) : (
-                            drawerThreads.map((thread) => (
-                              <View key={thread.id} style={styles.chatDropdownItem}>
-                                <TouchableOpacity style={styles.chatDropdownItemMain} onPress={() => navigateToChatThread(itemFeature, thread.id)}>
-                                  <Text style={styles.chatDropdownItemTitle} numberOfLines={2}>
-                                    {getThreadPreviewTitle(thread)}
-                                  </Text>
-                                  <Text style={styles.chatDropdownItemMeta} numberOfLines={1}>
-                                    {formatTimeAgo(thread.updatedAt)}
-                                  </Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity style={styles.chatDropdownDelete} onPress={() => handleDeleteDrawerThread(thread.id)}>
-                                  <Text style={styles.chatDropdownDeleteText}>X</Text>
-                                </TouchableOpacity>
-                              </View>
-                            ))
-                          )}
-                        </ScrollView>
-                      </View>
-                    ) : null}
-                  </View>
-                );
-              })}
-            </View>
-
-            <View style={styles.drawerBottom}>
-              <View style={styles.divider} />
-              <TouchableOpacity onPress={handleSignOut} style={styles.signOutWrap}>
-                <Text style={styles.signOutText}>Sign Out</Text>
+            <View style={styles.drawerNav}>
+              <TouchableOpacity style={styles.drawerNewChat} onPress={handleDrawerNewChat} activeOpacity={0.85}>
+                <Text style={styles.drawerNewChatText}>+ New Chat</Text>
               </TouchableOpacity>
-              <Text style={styles.versionText}>Version 1.0</Text>
-              <Text style={styles.tagline}>Built for students. Works offline.</Text>
+              <TouchableOpacity style={styles.drawerNavBtn} onPress={() => navigate('library')} activeOpacity={0.8}>
+                <Text style={styles.drawerNavBtnText}>Library</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.drawerNavBtn} onPress={() => navigate('explore')} activeOpacity={0.8}>
+                <Text style={styles.drawerNavBtnText}>Explore</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.drawerHistorySection}>
+              <Text style={styles.drawerHistoryLabel}>Today</Text>
+              <ScrollView style={styles.drawerHistory} contentContainerStyle={styles.drawerHistoryContent} showsVerticalScrollIndicator={false}>
+                {drawerThreads.length === 0 ? (
+                  <Text style={styles.drawerHistoryEmpty}>No chats yet.</Text>
+                ) : (
+                  (() => {
+                    const today: StoredChatThread[] = [];
+                    const yesterday: StoredChatThread[] = [];
+                    const older: StoredChatThread[] = [];
+                    const now = Date.now();
+                    drawerThreads.forEach((t) => {
+                      const diff = now - new Date(t.updatedAt).getTime();
+                      const hours = diff / 3600000;
+                      if (hours < 24) today.push(t);
+                      else if (hours < 48) yesterday.push(t);
+                      else older.push(t);
+                    });
+                    return (
+                      <>
+                        {today.map((thread) => (
+                          <TouchableOpacity
+                            key={thread.id}
+                            style={[styles.drawerThreadItem, activeDrawerThreadId === thread.id && styles.drawerThreadItemActive]}
+                            onPress={() => navigateToChatThread('notebook', thread.id)}
+                            onLongPress={() => confirmDeleteDrawerThread(thread)}
+                            delayLongPress={260}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={[styles.drawerThreadPreview, activeDrawerThreadId === thread.id && styles.drawerThreadPreviewActive]} numberOfLines={1}>
+                              {getThreadPreviewTitle(thread)}
+                            </Text>
+                            <Text style={styles.drawerThreadTime}>{formatTimeAgo(thread.updatedAt)}</Text>
+                          </TouchableOpacity>
+                        ))}
+                        {yesterday.length > 0 && <Text style={styles.drawerHistoryLabel}>Yesterday</Text>}
+                        {yesterday.map((thread) => (
+                          <TouchableOpacity
+                            key={thread.id}
+                            style={[styles.drawerThreadItem, activeDrawerThreadId === thread.id && styles.drawerThreadItemActive]}
+                            onPress={() => navigateToChatThread('notebook', thread.id)}
+                            onLongPress={() => confirmDeleteDrawerThread(thread)}
+                            delayLongPress={260}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={[styles.drawerThreadPreview, activeDrawerThreadId === thread.id && styles.drawerThreadPreviewActive]} numberOfLines={1}>
+                              {getThreadPreviewTitle(thread)}
+                            </Text>
+                            <Text style={styles.drawerThreadTime}>{formatTimeAgo(thread.updatedAt)}</Text>
+                          </TouchableOpacity>
+                        ))}
+                        {older.length > 0 && <Text style={styles.drawerHistoryLabel}>Older</Text>}
+                        {older.map((thread) => (
+                          <TouchableOpacity
+                            key={thread.id}
+                            style={[styles.drawerThreadItem, activeDrawerThreadId === thread.id && styles.drawerThreadItemActive]}
+                            onPress={() => navigateToChatThread('notebook', thread.id)}
+                            onLongPress={() => confirmDeleteDrawerThread(thread)}
+                            delayLongPress={260}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={[styles.drawerThreadPreview, activeDrawerThreadId === thread.id && styles.drawerThreadPreviewActive]} numberOfLines={1}>
+                              {getThreadPreviewTitle(thread)}
+                            </Text>
+                            <Text style={styles.drawerThreadTime}>{formatTimeAgo(thread.updatedAt)}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </>
+                    );
+                  })()
+                )}
+              </ScrollView>
+            </View>
+
+            <View style={styles.drawerFooter}>
+              <Text style={styles.drawerFooterEmail} numberOfLines={1}>{sessionEmail ?? 'student'}</Text>
+              <View style={styles.drawerFooterBtnRow}>
+                <TouchableOpacity style={styles.drawerFooterBtn} onPress={() => navigate('settings')} activeOpacity={0.8}>
+                  <Text style={styles.drawerFooterBtnText}>Settings</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.drawerFooterBtn, styles.drawerFooterBtnDanger]} onPress={handleSignOut} activeOpacity={0.8}>
+                  <Text style={styles.drawerFooterBtnTextDanger}>Logout</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </Animated.View>
         </View>
       </Modal>
+      {dialogNode}
 
       <View style={styles.stackWrap}>
-        <Stack initialRouteName="splash" screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#0d0d1a' } }} />
+        <Stack initialRouteName="splash" screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bgPrimary } }} />
       </View>
+
+      {!menuOpen && !hideShell ? <View style={styles.edgeSwipeZone} pointerEvents="box-only" {...edgeSwipeResponder.panHandlers} /> : null}
 
       {showLaunchSplash ? (
         <View style={styles.launchSplashOverlay} pointerEvents="auto">
-          <SplashExperience onComplete={() => setShowLaunchSplash(false)} />
+          <SplashExperience navigateOnComplete={false} onComplete={() => setShowLaunchSplash(false)} />
         </View>
       ) : null}
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0d0d1a' },
+const createStyles = (colors: ReturnType<typeof useAppTheme>['colors']) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: colors.bgPrimary },
   header: {
     height: 60,
     paddingHorizontal: 16,
     borderBottomWidth: 1,
-    borderBottomColor: '#1e1e3a',
-    backgroundColor: '#0d0d1a',
+    borderBottomColor: colors.borderLight,
+    backgroundColor: colors.bgPrimary,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   menuBtn: {
-    width: 34,
-    height: 34,
+    width: 38,
+    height: 38,
+    borderRadius: 14,
+    backgroundColor: colors.cardBg,
+    alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
   },
   menuLine: {
-    width: 22,
+    width: 20,
     height: 2,
-    borderRadius: 2,
-    backgroundColor: '#ffffff',
+    borderRadius: 1,
+    backgroundColor: colors.textPrimary,
+    marginVertical: 1,
   },
   headerCenter: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  headerSubtitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  headerModeChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: colors.cardBg,
+    borderWidth: 1,
+    borderColor: colors.borderDefault,
   },
-  headerTitle: { color: '#ffffff', fontSize: 18, fontWeight: '800' },
+  headerModeDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 999,
+  },
+  headerModeText: { color: colors.textSecondary, fontSize: 11, fontWeight: '700' },
+  headerTitle: { color: colors.textPrimary, fontSize: 18, fontWeight: '800' },
+  headerSubtitle: { color: colors.textTertiary, fontSize: 12, fontWeight: '600' },
   betaBadge: {
     borderRadius: 999,
     backgroundColor: '#e94560',
@@ -331,105 +542,219 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   betaText: { color: '#ffffff', fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
-  headerStatus: {
-    minWidth: 74,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 6,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 999,
-  },
-  statusDotOnline: { backgroundColor: '#22c55e' },
-  statusDotOffline: { backgroundColor: '#e94560' },
-  statusText: { fontSize: 12, fontWeight: '700' },
-  statusTextOnline: { color: '#22c55e' },
-  statusTextOffline: { color: '#e94560' },
+  headerSpacer: { width: 34 },
   overlay: { flex: 1, justifyContent: 'flex-start' },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.75)' },
+  edgeSwipeZone: {
+    position: 'absolute',
+    left: 0,
+    top: 60,
+    bottom: 0,
+    width: EDGE_SWIPE_WIDTH,
+    zIndex: 5,
+  },
   drawer: {
     width: DRAWER_WIDTH,
     height: '100%',
     backgroundColor: '#0d0d1a',
     borderRightWidth: 1,
     borderRightColor: '#1e1e3a',
-    paddingHorizontal: 20,
-    paddingTop: 24,
-    paddingBottom: 22,
+    display: 'flex',
+    flexDirection: 'column',
   },
-  drawerTop: { alignItems: 'flex-start' },
-  drawerLogo: { width: 64, height: 64, marginBottom: 18 },
-  drawerTitle: { color: '#ffffff', fontSize: 24, fontWeight: '800' },
-  drawerEmail: { color: '#a0a0b0', fontSize: 12, marginTop: 6, maxWidth: '100%' },
-  divider: { height: 1, backgroundColor: '#1e1e3a', marginVertical: 18 },
-  navList: { paddingTop: 4 },
-  navItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    paddingVertical: 18,
-    position: 'relative',
+  drawerHeader: {
+    backgroundColor: '#16213e',
+    paddingHorizontal: 16,
+    paddingTop: 18,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1e1e3a',
   },
-  navActiveBar: {
-    width: 3,
-    height: 24,
-    borderRadius: 999,
-    backgroundColor: 'transparent',
-    marginRight: 2,
-  },
-  navActiveBarVisible: { backgroundColor: '#e94560' },
-  navSymbol: {
+  drawerTitle: {
     color: '#ffffff',
-    fontSize: 16,
-    width: 18,
-    textAlign: 'center',
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: 0.2,
+    marginBottom: 10,
   },
-  navLabel: { color: '#ffffff', fontSize: 16, fontWeight: '600' },
-  navTextActive: { color: '#e94560' },
-  chatDropdown: {
-    marginLeft: 24,
-    marginTop: -4,
-    marginBottom: 8,
-    paddingLeft: 12,
-    borderLeftWidth: 1,
-    borderLeftColor: '#1e1e3a',
-    maxHeight: 240,
-  },
-  chatDropdownHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
-  chatDropdownTitle: { color: '#a0a0b0', fontSize: 12, fontWeight: '700' },
-  chatDropdownAction: { color: '#e94560', fontSize: 12, fontWeight: '800' },
-  chatDropdownList: { maxHeight: 180 },
-  chatDropdownListContent: { gap: 2, paddingBottom: 4 },
-  chatDropdownEmpty: { color: '#a0a0b0', fontSize: 12, lineHeight: 18 },
-  chatDropdownItem: {
+  drawerHeaderBadgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingLeft: 2,
-    paddingRight: 0,
-    paddingVertical: 8,
+    gap: 8,
   },
-  chatDropdownItemMain: { flex: 1 },
-  chatDropdownItemTitle: { color: '#ffffff', fontSize: 12, fontWeight: '600', lineHeight: 17 },
-  chatDropdownItemMeta: { color: '#6f7894', fontSize: 10, marginTop: 3 },
-  chatDropdownDelete: {
-    minWidth: 28,
-    height: 24,
-    borderRadius: 999,
+  drawerModeBadge: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-    backgroundColor: '#161b2b',
+    gap: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
-  chatDropdownDeleteText: { color: '#fda4af', fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
-  drawerBottom: { paddingBottom: 10 },
-  signOutWrap: { alignItems: 'center', paddingVertical: 8 },
-  signOutText: { color: '#e94560', fontSize: 15, fontWeight: '700' },
-  versionText: { color: '#6b7280', fontSize: 11, textAlign: 'center', marginTop: 10 },
-  tagline: { color: '#3a3a5a', fontSize: 11, textAlign: 'center', marginTop: 8 },
+  drawerModeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 999,
+  },
+  drawerModeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  drawerBetaBadge: {
+    borderRadius: 999,
+    backgroundColor: '#1a0a0e',
+    borderWidth: 1,
+    borderColor: '#3b1020',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  drawerBetaText: {
+    color: '#6b7280',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  drawerNav: {
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 8,
+    gap: 6,
+  },
+  drawerNewChat: {
+    backgroundColor: '#e94560',
+    borderRadius: 12,
+    padding: 13,
+    alignItems: 'center',
+  },
+  drawerNewChatText: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  drawerNavBtn: {
+    borderRadius: 12,
+    padding: 13,
+    borderWidth: 1,
+    borderColor: '#1e1e3a',
+    backgroundColor: '#11162a',
+  },
+  drawerNavBtnText: {
+    color: '#e2e8f0',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  drawerHistorySection: {
+    flex: 1,
+    paddingTop: 8,
+  },
+  drawerHistory: { flex: 1 },
+  drawerHistoryContent: { paddingBottom: 8 },
+  drawerHistoryEmpty: {
+    color: '#6b7280',
+    fontSize: 11,
+    padding: 14,
+  },
+  drawerHistoryLabel: {
+    color: '#4b5563',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 4,
+  },
+  drawerThreadItem: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: '#11162a',
+    marginHorizontal: 12,
+    marginBottom: 3,
+    borderRadius: 10,
+  },
+  drawerThreadItemActive: {
+    backgroundColor: '#2b1020',
+    borderWidth: 1,
+    borderColor: '#e94560',
+  },
+  drawerThreadPreview: {
+    color: '#94a3b8',
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  drawerThreadPreviewActive: {
+    color: '#ffffff',
+    fontWeight: '700',
+  },
+  drawerThreadTime: {
+    color: '#4b5563',
+    fontSize: 9,
+    marginTop: 2,
+  },
+  drawerFooter: {
+    marginHorizontal: 12,
+    marginTop: 12,
+    marginBottom: 28,
+    backgroundColor: '#16213e',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#1e1e3a',
+    padding: 12,
+  },
+  drawerFooterEmail: {
+    color: '#6b7280',
+    fontSize: 10,
+    marginBottom: 10,
+  },
+  drawerFooterBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  drawerFooterBtn: {
+    flex: 1,
+    backgroundColor: '#11162a',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1e1e3a',
+    padding: 9,
+    alignItems: 'center',
+  },
+  drawerFooterBtnText: {
+    color: '#94a3b8',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  drawerFooterBtnDanger: {
+    backgroundColor: '#1a0a0e',
+    borderColor: '#3b1020',
+  },
+  drawerFooterBtnTextDanger: {
+    color: '#e94560',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  drawerActions: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 4, gap: 2 },
+  drawerActionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 8, paddingHorizontal: 10, borderRadius: 10 },
+  drawerActionText: { color: '#94a3b8', fontSize: 12 },
+  drawerLogoutText: { color: '#e94560', fontSize: 12 },
+  drawerDivider: { height: 1, backgroundColor: '#1e1e3a', marginVertical: 4 },
+  drawerBottom: { paddingHorizontal: 10, paddingBottom: 10 },
+  drawerUserRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 7 },
+  drawerAvatar: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#e94560', alignItems: 'center', justifyContent: 'center' },
+  drawerAvatarText: { color: '#ffffff', fontSize: 10, fontWeight: '800' },
+  drawerUserEmail: { color: '#94a3b8', fontSize: 11, flex: 1 },
+  drawerLogoBox: { width: 26, height: 26, borderRadius: 8, backgroundColor: '#e94560', alignItems: 'center', justifyContent: 'center' },
+  drawerLogoText: { color: '#ffffff', fontSize: 12, fontWeight: '900' },
+  drawerOnlineDot: { width: 7, height: 7, borderRadius: 999 },
   stackWrap: { flex: 1 },
+  offlineBanner: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: colors.cardBg,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  offlineBannerTitle: { color: colors.textPrimary, fontSize: 12, fontWeight: '800' },
+  offlineBannerText: { color: colors.textSecondary, fontSize: 11, marginTop: 4, lineHeight: 16 },
   launchSplashOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, elevation: 20 },
 });

@@ -1,21 +1,25 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { getCxcSubjectById } from '../lib/cxcSubjects';
 import { getStoredSubjectPacks, saveSubjectPack, type SubjectPack } from '../lib/offlineContent';
 import { fetchPocketScholarTopic, type PocketScholarTopicContent } from '../lib/pocketScholar';
-import { SUBJECT_PACK_DEFINITIONS, type SubjectPackDefinition, getSubjectCatalogById } from '../lib/subjectPacks';
+import { getPackApiSubjectLabel, getSubjectCatalogById, SUBJECT_PACK_DEFINITIONS, type SubjectPackDefinition } from '../lib/subjectPacks';
 
-const TOPIC_FETCH_TIMEOUT_MS = 30000;
-const TOPIC_FETCH_RETRY_TIMEOUT_MS = 45000;
-const DOWNLOAD_CONCURRENCY = 3;
-const DOWNLOAD_RETRY_LIMIT = 1;
+const TOPIC_FETCH_TIMEOUT_MS = 15000;
+const TOPIC_FETCH_RETRY_TIMEOUT_MS = 20000;
+const DOWNLOAD_CONCURRENCY = Platform.select({ web: 4, default: 2 });
+const DOWNLOAD_RETRY_LIMIT = 4;
 const PAUSE_POLL_INTERVAL_MS = 250;
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 type PreviewState =
   | { status: 'loading' }
-  | { status: 'ready'; content: PocketScholarTopicContent }
-  | { status: 'error'; message: string; content: PocketScholarTopicContent };
+  | { status: 'ready'; content: PocketScholarTopicContent; note?: string; source?: 'saved' | 'live' | 'fallback' };
 
 type DownloadProgress = {
   current: number;
@@ -28,25 +32,25 @@ type DownloadProgress = {
 
 function createPreviewFallback(topic: string, pack: SubjectPackDefinition): PocketScholarTopicContent {
   const subject = getSubjectCatalogById(pack.baseId)?.label ?? pack.label.replace(/\s+Advanced$/i, '');
-  const summary = `${topic} is part of ${subject}. This preview is shown in lesson form so the learner can read through the material before downloading the full pack.`;
+  const summary = `${topic} is part of ${subject}. This lesson preview is written to feel like a short textbook page, so the learner can read real explanations before downloading the full pack.`;
   const sections = [
     {
-      heading: 'Overview',
-      content: `${topic} is an important topic inside ${subject}. A full lesson would explain the meaning of the topic, the most important ideas to remember, and how it connects to the wider subject.`,
+      heading: 'What this topic means',
+      content: `${topic} is an important topic inside ${subject}. Start by understanding the central idea, the language used to describe it, and the way it fits into the wider subject instead of memorizing the name alone.`,
     },
     {
-      heading: 'Why It Matters',
-      content: `${topic} matters because students need clear understanding, not just the topic name. Reading it in a lesson format makes the pack feel more like real study material.`,
+      heading: 'How to understand it clearly',
+      content: `A strong lesson on ${topic} would break the idea into simple parts, explain how each part works, and connect it to examples students can recognize. That makes revision easier and helps the topic stay readable.`,
     },
     {
-      heading: 'Study Tip',
-      content: `Start with the definition of ${topic}, list the key facts, and then explain the idea in your own words. After that, compare it with related topics to strengthen revision.`,
+      heading: 'How to study it',
+      content: `Read the explanation once for meaning, then list the main facts, then explain ${topic} in your own words. After that, compare it with a related topic and test yourself with short questions as if you were working from a textbook chapter.`,
     },
   ];
   const keyFacts = [
     `${topic} belongs to ${subject}.`,
     pack.tier === 'advanced' ? `${topic} is part of the advanced expansion.` : `${topic} is part of the core pack.`,
-    'This preview is designed to be readable like a short lesson.',
+    'This preview is designed to read like a short lesson, not a bare topic card.',
   ];
 
   return {
@@ -59,6 +63,31 @@ function createPreviewFallback(topic: string, pack: SubjectPackDefinition): Pock
     fullText: [summary, ...sections.map((section) => `${section.heading}\n${section.content}`), `Key facts\n${keyFacts.join('\n')}`]
       .join('\n\n')
       .trim(),
+  };
+}
+
+function getPackDefinition(packId?: string | null): SubjectPackDefinition | null {
+  if (!packId) {
+    return null;
+  }
+
+  const pack = SUBJECT_PACK_DEFINITIONS.find((item) => item.id === packId);
+  if (pack) {
+    return pack;
+  }
+
+  const cxcSubject = getCxcSubjectById(packId);
+  if (!cxcSubject) {
+    return null;
+  }
+
+  return {
+    id: cxcSubject.id,
+    baseId: cxcSubject.id,
+    label: cxcSubject.label,
+    icon: cxcSubject.icon,
+    tier: 'core',
+    topics: cxcSubject.topics,
   };
 }
 
@@ -86,27 +115,52 @@ function getMissingTopics(pack: SubjectPack | null, allTopics: string[]) {
   return allTopics.filter((topic) => !savedTopics.has(topic));
 }
 
+function isTransientTopicError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /\b(429|502|503|504)\b|rate limited|temporarily unavailable|timed out|Network request failed|Failed to fetch|software caused connection abort/i.test(
+    message
+  );
+}
+
 async function fetchTopicWithRetry(topic: string, subject: string) {
   let lastError: unknown = null;
-  const timeouts = [TOPIC_FETCH_TIMEOUT_MS, TOPIC_FETCH_RETRY_TIMEOUT_MS];
+  const timeouts = [
+    TOPIC_FETCH_TIMEOUT_MS,
+    TOPIC_FETCH_RETRY_TIMEOUT_MS,
+    TOPIC_FETCH_RETRY_TIMEOUT_MS * 1.3,
+    TOPIC_FETCH_RETRY_TIMEOUT_MS * 1.5,
+    TOPIC_FETCH_RETRY_TIMEOUT_MS * 1.6,
+  ];
+
   for (let attempt = 0; attempt <= DOWNLOAD_RETRY_LIMIT; attempt += 1) {
     try {
       return await fetchPocketScholarTopic(topic, subject, {
         timeoutMs: timeouts[Math.min(attempt, timeouts.length - 1)],
+        depth: 'extended',
       });
     } catch (error) {
       lastError = error;
+      if (attempt < DOWNLOAD_RETRY_LIMIT) {
+        const baseDelay = 1400 * 2 ** attempt;
+        const extra = isTransientTopicError(error) ? 3200 : 0;
+        await sleep(baseDelay + extra);
+      }
     }
   }
+
   throw lastError;
 }
 
 export default function ExplorePreviewScreen() {
   const params = useLocalSearchParams<{ packId?: string; topic?: string }>();
-  const pack = useMemo(
-    () => SUBJECT_PACK_DEFINITIONS.find((item) => item.id === params.packId) ?? null,
-    [params.packId]
-  );
+  const pack = useMemo(() => getPackDefinition(params.packId), [params.packId]);
+  const topicSeed = useMemo(() => {
+    if (!pack) {
+      return '';
+    }
+    return typeof params.topic === 'string' && params.topic ? params.topic : pack.topics[0] ?? '';
+  }, [pack, params.topic]);
+
   const [storedPack, setStoredPack] = useState<SubjectPack | null>(null);
   const [selectedTopic, setSelectedTopic] = useState('');
   const [previewState, setPreviewState] = useState<PreviewState | null>(null);
@@ -115,6 +169,7 @@ export default function ExplorePreviewScreen() {
   const [downloadSummary, setDownloadSummary] = useState('');
   const pauseDownloadRef = useRef(false);
   const cancelDownloadRef = useRef(false);
+  const previewLoadIdRef = useRef(0);
 
   const loadStoredPack = useCallback(async () => {
     const packs = await getStoredSubjectPacks();
@@ -131,45 +186,55 @@ export default function ExplorePreviewScreen() {
   }, [loadStoredPack]);
 
   useEffect(() => {
-    if (!pack) {
-      return;
-    }
+    setSelectedTopic(topicSeed);
+  }, [topicSeed]);
 
-    const preferredTopic = typeof params.topic === 'string' && params.topic ? params.topic : pack.topics[0] ?? '';
-    setSelectedTopic(preferredTopic);
-  }, [pack, params.topic]);
+  const loadTopicPreview = useCallback(
+    async (topic: string) => {
+      if (!pack) {
+        return;
+      }
+
+      const loadId = ++previewLoadIdRef.current;
+      const savedContent = findSavedTopic(storedPack, topic, pack.label);
+      if (savedContent) {
+        if (previewLoadIdRef.current !== loadId) return;
+        setPreviewState({ status: 'ready', content: savedContent, note: 'Opened from saved offline study content.', source: 'saved' });
+        return;
+      }
+
+      setPreviewState({ status: 'loading' });
+      const fallbackContent = createPreviewFallback(topic, pack);
+      if (previewLoadIdRef.current !== loadId) return;
+      setPreviewState({ status: 'ready', content: fallbackContent, note: 'Showing a readable lesson preview while richer content loads.', source: 'fallback' });
+
+      const subject = getPackApiSubjectLabel(pack);
+      try {
+        const content = await fetchTopicWithRetry(topic, subject);
+        if (previewLoadIdRef.current !== loadId) return;
+        setPreviewState({ status: 'ready', content, note: 'Lesson preview loaded.', source: 'live' });
+      } catch (error) {
+        if (previewLoadIdRef.current !== loadId) return;
+        const message = error instanceof Error && error.message.trim() ? error.message.trim() : 'Preview content could not be loaded.';
+        setPreviewState({ status: 'ready', content: fallbackContent, note: `Showing the built-in lesson preview for now. ${message}`, source: 'fallback' });
+      }
+    },
+    [pack, storedPack]
+  );
 
   useEffect(() => {
     if (!pack || !selectedTopic) {
       return;
     }
 
-    const savedContent = findSavedTopic(storedPack, selectedTopic, pack.label);
-    if (savedContent) {
-      setPreviewState({ status: 'ready', content: savedContent });
-      return;
-    }
+    loadTopicPreview(selectedTopic);
+  }, [pack, selectedTopic, loadTopicPreview]);
 
-    let active = true;
+  const handleRetryPreview = useCallback(() => {
+    if (!pack || !selectedTopic) return;
     setPreviewState({ status: 'loading' });
-
-    const subject = getSubjectCatalogById(pack.baseId)?.label ?? pack.label.replace(/\s+Advanced$/i, '');
-    fetchPocketScholarTopic(selectedTopic, subject, { timeoutMs: TOPIC_FETCH_TIMEOUT_MS })
-      .then((content) => {
-        if (active) {
-          setPreviewState({ status: 'ready', content });
-        }
-      })
-      .catch((error) => {
-        if (!active) return;
-        const message = error instanceof Error && error.message.trim() ? error.message.trim() : 'Preview content could not be loaded.';
-        setPreviewState({ status: 'error', message, content: createPreviewFallback(selectedTopic, pack) });
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [pack, selectedTopic, storedPack]);
+    loadTopicPreview(selectedTopic);
+  }, [loadTopicPreview, pack, selectedTopic]);
 
   const updateDownloadProgress = useCallback((updater: (current: DownloadProgress) => DownloadProgress) => {
     setDownloadProgress((current) => (current ? updater(current) : current));
@@ -187,6 +252,7 @@ export default function ExplorePreviewScreen() {
     const targetTopics = storedPack?.isPartial ? getMissingTopics(storedPack, pack.topics) : pack.topics;
     if (targetTopics.length === 0 && storedPack && !storedPack.isPartial) return;
 
+    const apiSubject = getPackApiSubjectLabel(pack);
     setBusyPackId(pack.id);
     setDownloadSummary('');
     pauseDownloadRef.current = false;
@@ -227,12 +293,11 @@ export default function ExplorePreviewScreen() {
           }));
 
           try {
-            const subject = getSubjectCatalogById(pack.baseId)?.label ?? pack.label.replace(/\s+Advanced$/i, '');
-            const content = await fetchTopicWithRetry(topic, subject);
+            const content = await fetchTopicWithRetry(topic, apiSubject);
 
             if (!cancelDownloadRef.current) {
-              savedTopics.set(content.topic, {
-                title: content.topic,
+              savedTopics.set(topic, {
+                title: topic,
                 summary: content.summary,
                 sections: content.sections,
                 keyFacts: content.keyFacts,
@@ -420,26 +485,38 @@ export default function ExplorePreviewScreen() {
           </View>
         ) : null}
 
-        {previewState?.status === 'loading' ? (
+        {!previewState || previewState.status === 'loading' ? (
           <View style={styles.loadingState}>
             <ActivityIndicator color="#e94560" />
-            <Text style={styles.loadingText}>Loading study preview for {selectedTopic}...</Text>
+            <Text style={styles.loadingText}>
+              {selectedTopic ? `Loading study preview for ${selectedTopic}…` : 'Loading preview…'}
+            </Text>
           </View>
-        ) : previewState?.content ? (
+        ) : previewState.content ? (
           <>
-            {previewState.status === 'error' ? (
+            {previewState.note ? (
               <View style={styles.noticeCard}>
-                <Text style={styles.noticeText}>
-                  Live preview was unavailable, so a local readable preview is shown instead.
-                </Text>
+                <Text style={styles.noticeText}>{previewState.note}</Text>
               </View>
             ) : null}
 
             <View style={styles.heroCard}>
-              <Text style={styles.heroEyebrow}>Learning Preview</Text>
+              <Text style={styles.heroEyebrow}>
+                {previewState.source === 'live'
+                  ? 'Lesson preview'
+                  : previewState.source === 'saved'
+                  ? 'Saved lesson'
+                  : 'Built-in lesson preview'}
+              </Text>
               <Text style={styles.heroTitle}>{previewState.content.topic}</Text>
               <Text style={styles.heroSummary}>{previewState.content.summary}</Text>
             </View>
+
+            {previewState.source === 'fallback' ? (
+              <TouchableOpacity style={styles.retryBtn} onPress={handleRetryPreview}>
+                <Text style={styles.retryBtnText}>Reload richer preview</Text>
+              </TouchableOpacity>
+            ) : null}
 
             {previewState.content.sections.map((section) => (
               <View key={`${previewState.content.topic}-${section.heading}`} style={styles.sectionCard}>
@@ -506,6 +583,8 @@ const styles = StyleSheet.create({
   heroEyebrow: { color: '#f97316', fontSize: 11, fontWeight: '800', letterSpacing: 1.2, textTransform: 'uppercase' },
   heroTitle: { color: '#ffffff', fontSize: 24, fontWeight: '800', marginTop: 8 },
   heroSummary: { color: '#dbe3ff', fontSize: 14, lineHeight: 22, marginTop: 10 },
+  retryBtn: { marginTop: 12, borderRadius: 14, paddingVertical: 12, alignItems: 'center', backgroundColor: '#1d3f6a', borderWidth: 1, borderColor: '#3b68aa' },
+  retryBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
   sectionCard: { borderRadius: 18, padding: 16, backgroundColor: '#11162a', borderWidth: 1, borderColor: '#1e293b' },
   sectionTitle: { color: '#ffffff', fontSize: 16, fontWeight: '700', marginBottom: 10 },
   sectionBody: { color: '#dbe3ff', fontSize: 14, lineHeight: 22 },

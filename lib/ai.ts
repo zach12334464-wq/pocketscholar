@@ -3,10 +3,27 @@ import { getGeminiApiKey, getGeminiModel } from './gemini';
 import { getGroqApiKey, getGroqModel } from './groq';
 import { getEffectiveOnlineAiProvider } from './onlineAiConfig';
 
-interface ChatCompletionMessage {
+export interface ChatCompletionMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
+
+export type OnlineAiFailureReason =
+  | 'offline'
+  | 'missing_api_key'
+  | 'invalid_api_key'
+  | 'rate_limited'
+  | 'request_timeout'
+  | 'request_failed_network'
+  | 'empty_response'
+  | 'request_failed';
+
+export type OnlineAiAttempt = {
+  provider: 'groq' | 'gemini';
+  model: string;
+  reason: OnlineAiFailureReason;
+  statusCode?: number;
+};
 
 export type OnlineAiProviderStatus = {
   ready: boolean;
@@ -24,25 +41,26 @@ export type OnlineAiSuccess = {
   provider: 'groq' | 'gemini';
   model: string;
   text: string;
+  attemptedProviders?: OnlineAiAttempt[];
 };
 
 export type OnlineAiFailure = {
   ok: false;
   provider: 'groq' | 'gemini';
   model: string;
-  reason:
-    | 'offline'
-    | 'missing_api_key'
-    | 'invalid_api_key'
-    | 'rate_limited'
-    | 'request_timeout'
-    | 'request_failed_network'
-    | 'empty_response'
-    | 'request_failed';
+  reason: OnlineAiFailureReason;
   statusCode?: number;
+  attemptedProviders?: OnlineAiAttempt[];
 };
 
 export type OnlineAiResult = OnlineAiSuccess | OnlineAiFailure;
+
+async function getProviderCredentials(provider: 'groq' | 'gemini') {
+  return {
+    model: provider === 'gemini' ? await getGeminiModel() : await getGroqModel(),
+    apiKey: provider === 'gemini' ? await getGeminiApiKey() : await getGroqApiKey(),
+  };
+}
 
 async function requestGroqAi(messages: ChatCompletionMessage[], maxTokens: number) {
   const apiKey = await getGroqApiKey();
@@ -118,10 +136,11 @@ async function requestGeminiAi(messages: ChatCompletionMessage[], maxTokens: num
 
   let response: Response;
   try {
-    response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+    response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
         contents: [
@@ -167,7 +186,7 @@ export async function getOnlineAiStatus(): Promise<OnlineAiProviderStatus> {
   const model = provider === 'gemini' ? await getGeminiModel() : await getGroqModel();
   const apiKey = provider === 'gemini' ? await getGeminiApiKey() : await getGroqApiKey();
 
-  if (network.isConnected === false) {
+  if (network.isConnected === false || network.isInternetReachable === false) {
     return {
       ready: false,
       provider,
@@ -262,5 +281,122 @@ export async function requestOnlineAi(messages: ChatCompletionMessage[], maxToke
     };
   } catch (error) {
     return normalizeOnlineAiFailure(status.provider, status.model, error);
+  }
+}
+
+export async function requestBestOnlineAi(messages: ChatCompletionMessage[], maxTokens = 1024): Promise<OnlineAiResult> {
+  const network = await Network.getNetworkStateAsync();
+  const preferredProvider = await getEffectiveOnlineAiProvider();
+  if (network.isConnected === false || network.isInternetReachable === false) {
+    const model = preferredProvider === 'gemini' ? await getGeminiModel() : await getGroqModel();
+    return {
+      ok: false,
+      provider: preferredProvider,
+      model,
+      reason: 'offline',
+    };
+  }
+
+  const primaryProvider: 'groq' | 'gemini' = preferredProvider;
+  const secondaryProvider: 'groq' | 'gemini' = primaryProvider === 'groq' ? 'gemini' : 'groq';
+  const primary = await getProviderCredentials(primaryProvider);
+  const secondary = await getProviderCredentials(secondaryProvider);
+  const attempts: OnlineAiAttempt[] = [];
+
+  if (primary.apiKey.trim()) {
+    const primaryResult = await requestOnlineAiWithProvider(primaryProvider, primary.model, messages, maxTokens);
+    if (primaryResult.ok) {
+      return {
+        ...primaryResult,
+        attemptedProviders: attempts,
+      };
+    }
+    attempts.push({
+      provider: primaryResult.provider,
+      model: primaryResult.model,
+      reason: primaryResult.reason,
+      statusCode: primaryResult.statusCode,
+    });
+
+    if (secondary.apiKey.trim()) {
+      const secondaryResult = await requestOnlineAiWithProvider(secondaryProvider, secondary.model, messages, maxTokens);
+      if (secondaryResult.ok) {
+        return {
+          ...secondaryResult,
+          attemptedProviders: attempts,
+        };
+      }
+      return {
+        ...secondaryResult,
+        attemptedProviders: [
+          ...attempts,
+          {
+            provider: secondaryResult.provider,
+            model: secondaryResult.model,
+            reason: secondaryResult.reason,
+            statusCode: secondaryResult.statusCode,
+          },
+        ],
+      };
+    }
+
+    return {
+      ...primaryResult,
+      attemptedProviders: attempts,
+    };
+  }
+
+  if (secondary.apiKey.trim()) {
+    const secondaryResult = await requestOnlineAiWithProvider(secondaryProvider, secondary.model, messages, maxTokens);
+    if (secondaryResult.ok) {
+      return {
+        ...secondaryResult,
+        attemptedProviders: attempts,
+      };
+    }
+
+    return {
+      ...secondaryResult,
+      attemptedProviders: [
+        ...attempts,
+        {
+          provider: secondaryResult.provider,
+          model: secondaryResult.model,
+          reason: secondaryResult.reason,
+          statusCode: secondaryResult.statusCode,
+        },
+      ],
+    };
+  }
+
+  return {
+    ok: false,
+    provider: primaryProvider,
+    model: primary.model,
+    reason: 'missing_api_key',
+    attemptedProviders: attempts,
+  };
+}
+
+async function requestOnlineAiWithProvider(
+  provider: 'groq' | 'gemini',
+  model: string,
+  messages: ChatCompletionMessage[],
+  maxTokens: number
+): Promise<OnlineAiResult> {
+  try {
+    const text =
+      provider === 'gemini'
+        ? await requestGeminiAi(messages, maxTokens)
+        : await requestGroqAi(messages, maxTokens);
+
+    return {
+      ok: true,
+      provider,
+      model,
+      text,
+    };
+  } catch (error) {
+    return normalizeOnlineAiFailure(provider, model, error);
   }
 }

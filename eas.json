@@ -6,6 +6,12 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qbfrbynvwijstnfpbxmy.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_ZfV8HAqkeZJWJ3TJkeQzWw_Ff8AKERf",
+        "EXPO_PUBLIC_MINI_MODEL_URL": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
+        "EXPO_PUBLIC_MINI_MODEL_FILENAME": "gemma-2-2b-it-Q4_K_M.gguf"
+      },
       "android": {
         "buildType": "apk"
       },
@@ -13,12 +19,29 @@
     },
     "preview": {
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qbfrbynvwijstnfpbxmy.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_ZfV8HAqkeZJWJ3TJkeQzWw_Ff8AKERf",
+        "EXPO_PUBLIC_MINI_MODEL_URL": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
+        "EXPO_PUBLIC_MINI_MODEL_FILENAME": "gemma-2-2b-it-Q4_K_M.gguf",
+        "EXPO_PUBLIC_GROQ_API_KEY": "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",
+        "EXPO_PUBLIC_GEMINI_API_KEY": "AIzaSyBhp1R3vyM4RJ_VY6s85okYUAFYSTvCio4",
+        "EAS_SKIP_AUTO_FINGERPRINT": "1"
+      },
       "android": {
         "buildType": "apk"
       },
       "channel": "preview"
     },
     "production": {
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qbfrbynvwijstnfpbxmy.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_ZfV8HAqkeZJWJ3TJkeQzWw_Ff8AKERf",
+        "EXPO_PUBLIC_GROQ_API_KEY": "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",
+        "EXPO_PUBLIC_GEMINI_API_KEY": "AIzaSyBhp1R3vyM4RJ_VY6s85okYUAFYSTvCio4",
+        "EXPO_PUBLIC_MINI_MODEL_URL": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
+        "EXPO_PUBLIC_MINI_MODEL_FILENAME": "gemma-2-2b-it-Q4_K_M.gguf"
+      },
       "android": {
         "buildType": "app-bundle"
       },

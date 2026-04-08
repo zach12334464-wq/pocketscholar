@@ -5,8 +5,17 @@ import { unzipSync } from 'fflate';
 import { Platform } from 'react-native';
 import type { StoredChatMessage } from './chatHistory';
 import { normalizeUserInput } from './inputAssist';
-import { rewriteAsNaturalResponse } from './offlineContent';
-import { inferQuestionType, type QuestionType } from './reasoningEngine';
+type QuestionType =
+  | 'definition'
+  | 'summary'
+  | 'list'
+  | 'keyFacts'
+  | 'revision'
+  | 'howTo'
+  | 'formula'
+  | 'comparison'
+  | 'relationship'
+  | 'general';
 
 export interface NotebookDocument {
   id: string;
@@ -37,6 +46,18 @@ export interface NotebookAnswer {
   status: 'blocked' | 'grounded' | 'limited';
   sources: string[];
 }
+
+export interface NotebookContextResult {
+  matches: NotebookChunkMatch[];
+  contextText: string;
+  hasContent: boolean;
+  primaryDocument: string;
+}
+
+type NotebookDocumentStore = {
+  globalDocuments: NotebookDocument[];
+  threadDocuments: Record<string, NotebookDocument[]>;
+};
 
 const NOTEBOOK_STORAGE_KEY = 'notebook_documents_v1';
 const MAX_DOCUMENT_CHARS = 180000;
@@ -375,12 +396,12 @@ function decodePdfLiteral(input: string) {
 
 function extractTextFromPdf(bytes: Uint8Array) {
   const binary = binaryBytesToString(bytes);
-  const literalChunks = [...binary.matchAll(/\(([^()]*(?:\\.[^()]*)*)\)\s*Tj/g)]
+  const literalChunks = [...binary.matchAll(/\(([^()]*(?:\\.[^()]*)*)\)\s*(?:Tj|'|")/g)]
     .map((match) => decodePdfLiteral(match[1]));
   const arrayChunks = [...binary.matchAll(/\[(.*?)\]\s*TJ/g)].flatMap((match) =>
     [...match[1].matchAll(/\(([^()]*(?:\\.[^()]*)*)\)/g)].map((item) => decodePdfLiteral(item[1]))
   );
-  const hexChunks = [...binary.matchAll(/<([0-9A-Fa-f]{8,})>\s*Tj/g)].map((match) => {
+  const hexChunks = [...binary.matchAll(/<([0-9A-Fa-f]{4,})>\s*(?:Tj|'|")/g)].map((match) => {
     const hex = match[1];
     let result = '';
     for (let index = 0; index < hex.length; index += 2) {
@@ -391,8 +412,21 @@ function extractTextFromPdf(bytes: Uint8Array) {
     }
     return result;
   });
+  const hexArrayChunks = [...binary.matchAll(/\[(.*?)\]\s*TJ/g)].flatMap((match) =>
+    [...match[1].matchAll(/<([0-9A-Fa-f]{4,})>/g)].map((item) => {
+      const hex = item[1];
+      let result = '';
+      for (let index = 0; index < hex.length; index += 2) {
+        const code = parseInt(hex.slice(index, index + 2), 16);
+        if (!Number.isNaN(code) && code > 31) {
+          result += String.fromCharCode(code);
+        }
+      }
+      return result;
+    })
+  );
 
-  const extracted = sanitizePdfExtractedText([...literalChunks, ...arrayChunks, ...hexChunks].join('\n'));
+  const extracted = sanitizePdfExtractedText([...literalChunks, ...arrayChunks, ...hexChunks, ...hexArrayChunks].join('\n'));
   if (extracted.length >= 120) {
     return extracted;
   }
@@ -564,6 +598,24 @@ function getQuestionTerms(query: string) {
   );
 }
 
+function inferQuestionType(question: string): QuestionType {
+  const lower = question.toLowerCase();
+  if (/\bwhat is|define|meaning of\b/.test(lower)) return 'definition';
+  if (/\bsummary|summarize|main idea|overview\b/.test(lower)) return 'summary';
+  if (/\blist|bullet|key facts\b/.test(lower)) return 'list';
+  if (/\brevise|revision\b/.test(lower)) return 'revision';
+  if (/\bhow to|steps|process\b/.test(lower)) return 'howTo';
+  if (/\bformula|equation\b/.test(lower)) return 'formula';
+  if (/\bcompare|difference|versus|vs\b/.test(lower)) return 'comparison';
+  if (/\brelationship|connected|linked\b/.test(lower)) return 'relationship';
+  return 'general';
+}
+
+function rewriteNotebookSentences(sentences: string[]) {
+  const unique = uniqueStrings(sentences);
+  return unique.slice(0, 4).join(' ').trim();
+}
+
 function countOverlap(text: string, terms: string[]) {
   const lower = text.toLowerCase();
   return terms.reduce((total, term) => total + (lower.includes(term) ? 1 : 0), 0);
@@ -625,7 +677,7 @@ function buildNotebookSummary(matches: NotebookChunkMatch[]) {
     return matches[0]?.chunk?.trim() ?? '';
   }
 
-  return rewriteAsNaturalResponse(sentences, 'summary', 'document summary').trim() || sentences.join(' ');
+  return rewriteNotebookSentences(sentences) || sentences.join(' ');
 }
 
 function collectGroundedSentences(matches: NotebookChunkMatch[], keywords: string[]) {
@@ -654,7 +706,7 @@ function buildStepList(lines: string[]) {
 
 function buildNotebookBody(questionType: QuestionType, query: string, sentences: string[], matches: NotebookChunkMatch[]) {
   const topChunk = matches[0]?.chunk?.trim() ?? '';
-  const rewritten = rewriteAsNaturalResponse(sentences, questionType, query).trim();
+  const rewritten = rewriteNotebookSentences(sentences);
   const conciseSentences = sentences.slice(0, 4);
 
   if (isNotebookSummaryQuery(query)) {
@@ -735,7 +787,7 @@ function buildNotebookAnswer(query: string, resolvedQuery: string, matches: Note
   const sources = getSourceLabels(topMatches);
   const keywords = splitKeywords(resolvedQuery);
   const sourceSentences = collectGroundedSentences(topMatches, keywords);
-  const questionType = inferQuestionType(query, []);
+  const questionType = inferQuestionType(query);
   const groundedBody = buildNotebookBody(questionType, query, sourceSentences, topMatches).trim();
   const limited = topMatches[0].score < 8 || sourceSentences.length < 2;
   const followUpNote = resolvedQuery !== query ? 'I used the earlier Notebook context to resolve this follow-up.\n\n' : '';
@@ -780,11 +832,8 @@ function getAssetKind(asset: { name: string; mimeType?: string }) {
   };
 }
 
-export async function getNotebookDocuments() {
-  const raw = await AsyncStorage.getItem(NOTEBOOK_STORAGE_KEY);
-  if (!raw) return [];
-
-  return (JSON.parse(raw) as Array<Partial<NotebookDocument>>).map((document): NotebookDocument => ({
+function normalizeNotebookDocuments(rawDocuments: Array<Partial<NotebookDocument>>): NotebookDocument[] {
+  return rawDocuments.map((document): NotebookDocument => ({
     id: document.id ?? createId(),
     name: document.name ?? 'Notebook document',
     uri: document.uri ?? '',
@@ -800,8 +849,76 @@ export async function getNotebookDocuments() {
   }));
 }
 
+async function getNotebookDocumentStore(): Promise<NotebookDocumentStore> {
+  const raw = await AsyncStorage.getItem(NOTEBOOK_STORAGE_KEY);
+  if (!raw) {
+    return { globalDocuments: [], threadDocuments: {} };
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as
+      | Array<Partial<NotebookDocument>>
+      | {
+          globalDocuments?: Array<Partial<NotebookDocument>>;
+          threadDocuments?: Record<string, Array<Partial<NotebookDocument>>>;
+        };
+
+    if (Array.isArray(parsed)) {
+      return {
+        globalDocuments: normalizeNotebookDocuments(parsed),
+        threadDocuments: {},
+      };
+    }
+
+    return {
+      globalDocuments: normalizeNotebookDocuments(Array.isArray(parsed.globalDocuments) ? parsed.globalDocuments : []),
+      threadDocuments: Object.fromEntries(
+        Object.entries(parsed.threadDocuments ?? {}).map(([threadId, documents]) => [
+          threadId,
+          normalizeNotebookDocuments(Array.isArray(documents) ? documents : []),
+        ])
+      ),
+    };
+  } catch {
+    return { globalDocuments: [], threadDocuments: {} };
+  }
+}
+
+async function saveNotebookDocumentStore(store: NotebookDocumentStore) {
+  await AsyncStorage.setItem(
+    NOTEBOOK_STORAGE_KEY,
+    JSON.stringify({
+      globalDocuments: store.globalDocuments,
+      threadDocuments: store.threadDocuments,
+    })
+  );
+}
+
+export async function getNotebookDocuments() {
+  const store = await getNotebookDocumentStore();
+  return store.globalDocuments;
+}
+
+export async function getNotebookDocumentsForThread(threadId?: string) {
+  const store = await getNotebookDocumentStore();
+  if (!threadId) {
+    return store.globalDocuments;
+  }
+
+  return store.threadDocuments[threadId] ?? [];
+}
+
 export async function saveNotebookDocuments(documents: NotebookDocument[]) {
-  await AsyncStorage.setItem(NOTEBOOK_STORAGE_KEY, JSON.stringify(documents));
+  const store = await getNotebookDocumentStore();
+  store.globalDocuments = documents;
+  await saveNotebookDocumentStore(store);
+  return documents;
+}
+
+export async function saveNotebookDocumentsForThread(threadId: string, documents: NotebookDocument[]) {
+  const store = await getNotebookDocumentStore();
+  store.threadDocuments[threadId] = documents;
+  await saveNotebookDocumentStore(store);
   return documents;
 }
 
@@ -814,6 +931,12 @@ export async function removeNotebookDocument(id: string) {
 
 export async function clearNotebookDocuments() {
   await AsyncStorage.removeItem(NOTEBOOK_STORAGE_KEY);
+}
+
+export async function clearNotebookDocumentsForThread(threadId: string) {
+  const store = await getNotebookDocumentStore();
+  delete store.threadDocuments[threadId];
+  await saveNotebookDocumentStore(store);
 }
 
 export async function extractNotebookDocumentFromAsset(asset: {
@@ -881,7 +1004,17 @@ export async function extractNotebookDocumentFromAsset(asset: {
 }
 
 export function describeNotebookUploadError(assetName: string, error: unknown) {
-  return `${assetName}: ${getErrorMessage(error)}`;
+  const message = getErrorMessage(error);
+
+  if (message === 'Document text extraction produced too little readable text.') {
+    return `${assetName}: We could not read enough usable text from this file. If it is a scan or image-based PDF, try a clearer copy or upload an image version for OCR.`;
+  }
+
+  if (/Image text recognition is not available/i.test(message)) {
+    return `${assetName}: ${message}`;
+  }
+
+  return `${assetName}: ${message}`;
 }
 
 export async function addNotebookDocuments(newDocuments: NotebookDocument[]) {
@@ -892,8 +1025,16 @@ export async function addNotebookDocuments(newDocuments: NotebookDocument[]) {
   return deduped;
 }
 
-export async function answerNotebookQuestion(query: string, messages: StoredChatMessage[] = []) {
-  const documents = await getNotebookDocuments();
+export async function addNotebookDocumentsForThread(threadId: string, newDocuments: NotebookDocument[]) {
+  const existing = await getNotebookDocumentsForThread(threadId);
+  const deduped = [...newDocuments, ...existing.filter((item) => !newDocuments.some((doc) => doc.name === item.name))]
+    .sort((a, b) => b.addedAt.localeCompare(a.addedAt));
+  await saveNotebookDocumentsForThread(threadId, deduped);
+  return deduped;
+}
+
+export async function answerNotebookQuestion(query: string, messages: StoredChatMessage[] = [], threadId?: string) {
+  const documents = await getNotebookDocumentsForThread(threadId);
   const trimmed = normalizeUserInput(query.trim());
   const recentMessages = trimNotebookHistory(messages);
 
@@ -933,4 +1074,41 @@ export async function answerNotebookQuestion(query: string, messages: StoredChat
     .slice(0, MAX_MATCHES);
 
   return buildNotebookAnswer(trimmed, resolvedQuery, matches, documents.length);
+}
+
+export async function searchNotebookContext(query: string, messages: StoredChatMessage[] = [], maxMatches = 6, threadId?: string): Promise<NotebookContextResult> {
+  const documents = await getNotebookDocumentsForThread(threadId);
+  const trimmed = normalizeUserInput(query.trim());
+  const recentMessages = trimNotebookHistory(messages);
+
+  if (!trimmed || documents.length === 0) {
+    return {
+      matches: [],
+      contextText: '',
+      hasContent: false,
+      primaryDocument: '',
+    };
+  }
+
+  const resolvedQuery = resolveNotebookQuery(trimmed, recentMessages);
+  const keywords = splitKeywords(resolvedQuery);
+  const matches = documents
+    .flatMap((document) =>
+      chunkText(document.text).map((chunk) => ({
+        documentId: document.id,
+        documentName: document.name,
+        chunk,
+        score: scoreChunk(chunk, document.name, resolvedQuery, keywords),
+      }))
+    )
+    .filter((match) => match.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxMatches);
+
+  return {
+    matches,
+    contextText: matches.map((match, index) => `[Note ${index + 1}] ${match.documentName}\n${match.chunk}`).join('\n\n'),
+    hasContent: matches.length > 0,
+    primaryDocument: matches[0]?.documentName || '',
+  };
 }

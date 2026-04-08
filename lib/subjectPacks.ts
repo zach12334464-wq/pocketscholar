@@ -79,3 +79,8 @@ export const SUBJECT_PACK_DEFINITIONS: SubjectPackDefinition[] = SUBJECT_CATALOG
 export function getSubjectCatalogById(baseId: string) {
   return SUBJECT_CATALOG.find((subject) => subject.id === baseId) ?? null;
 }
+
+/** PocketScholar `/topic` expects the base subject (e.g. Mathematics), not pack labels like "Mathematics Advanced". */
+export function getPackApiSubjectLabel(pack: Pick<SubjectPackDefinition, 'baseId' | 'label'>) {
+  return getSubjectCatalogById(pack.baseId)?.label ?? pack.label.replace(/\s+Advanced$/i, '');
+}

@@ -9,6 +9,9 @@ export interface StoredChatMessage {
   text: string;
   createdAt: string;
   sources?: string[];
+  answerBadge?: string;
+  answerDetail?: string;
+  followUpQuestions?: string[];
 }
 
 export interface StoredChatThread {
@@ -24,6 +27,8 @@ const STORAGE_KEYS: Record<StoredChatFeature, string> = {
   ask: 'chat_threads_ask_v2',
   notebook: 'chat_threads_notebook_v2',
 };
+
+const ASK_MERGED_INTO_NOTEBOOK_FLAG_KEY = 'chat_ask_merged_into_notebook_v1';
 
 function createId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -44,6 +49,10 @@ function isStoredChatMessage(value: unknown): value is StoredChatMessage {
     (candidate.role === 'user' || candidate.role === 'ai' || candidate.role === 'system') &&
     typeof candidate.text === 'string' &&
     typeof candidate.createdAt === 'string' &&
+    (candidate.answerBadge === undefined || typeof candidate.answerBadge === 'string') &&
+    (candidate.answerDetail === undefined || typeof candidate.answerDetail === 'string') &&
+    (candidate.followUpQuestions === undefined ||
+      (Array.isArray(candidate.followUpQuestions) && candidate.followUpQuestions.every((item) => typeof item === 'string'))) &&
     (candidate.sources === undefined ||
       (Array.isArray(candidate.sources) && candidate.sources.every((item) => typeof item === 'string')))
   );
@@ -93,7 +102,7 @@ function getThreadTitle(thread: StoredChatThread) {
 export function createStoredMessage(
   role: StoredChatRole,
   text: string,
-  options: { sources?: string[] } = {}
+  options: { sources?: string[]; answerBadge?: string; answerDetail?: string; followUpQuestions?: string[] } = {}
 ): StoredChatMessage {
   return {
     id: createId(),
@@ -101,6 +110,9 @@ export function createStoredMessage(
     text,
     createdAt: nowIso(),
     ...(options.sources && options.sources.length > 0 ? { sources: options.sources } : {}),
+    ...(options.answerBadge ? { answerBadge: options.answerBadge } : {}),
+    ...(options.answerDetail ? { answerDetail: options.answerDetail } : {}),
+    ...(options.followUpQuestions && options.followUpQuestions.length > 0 ? { followUpQuestions: options.followUpQuestions } : {}),
   };
 }
 
@@ -123,7 +135,49 @@ async function saveStoredThreads(feature: StoredChatFeature, threads: StoredChat
   return normalized;
 }
 
+/** One-time: legacy `ask` threads move into `notebook` so the main drawer never looks empty for old installs. */
+async function mergeAskThreadsIntoNotebookOnce() {
+  const done = await AsyncStorage.getItem(ASK_MERGED_INTO_NOTEBOOK_FLAG_KEY);
+  if (done === '1') {
+    return;
+  }
+
+  const askRaw = await AsyncStorage.getItem(STORAGE_KEYS.ask);
+  let askThreads: StoredChatThread[] = [];
+  if (askRaw) {
+    try {
+      askThreads = normalizeThreads(JSON.parse(askRaw), 'ask');
+    } catch {
+      askThreads = [];
+    }
+  }
+
+  if (askThreads.length === 0) {
+    await AsyncStorage.setItem(ASK_MERGED_INTO_NOTEBOOK_FLAG_KEY, '1');
+    return;
+  }
+
+  const notebookThreads = await getStoredThreads('notebook');
+  const migrated = askThreads.map((thread) => ({ ...thread, feature: 'notebook' as const }));
+  const byId = new Map<string, StoredChatThread>();
+  for (const thread of migrated) {
+    byId.set(thread.id, thread);
+  }
+  for (const thread of notebookThreads) {
+    if (!byId.has(thread.id)) {
+      byId.set(thread.id, thread);
+    }
+  }
+  const merged = [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  await saveStoredThreads('notebook', merged);
+  await AsyncStorage.removeItem(STORAGE_KEYS.ask);
+  await AsyncStorage.setItem(ASK_MERGED_INTO_NOTEBOOK_FLAG_KEY, '1');
+}
+
 export async function getChatThreads(feature: StoredChatFeature) {
+  if (feature === 'notebook') {
+    await mergeAskThreadsIntoNotebookOnce();
+  }
   return getStoredThreads(feature);
 }
 

@@ -1,20 +1,36 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
-import { getAppConnectivityMode, setAppConnectivityMode } from '../lib/appMode';
+import { router } from 'expo-router';
+import * as Updates from 'expo-updates';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { getAppConnectivityMode, setAppConnectivityMode, subscribeToAppConnectivityMode, type AppConnectivityMode } from '../lib/appMode';
 import { getStoredMessageKey } from '../lib/chatHistory';
+import { ENCYCLOPEDIA_KEY, LEGACY_LIBRARY_KEY, USER_LIBRARY_KEY } from '../lib/offlineContent';
 import {
+  clearLastOfflineRuntimeBreadcrumb,
   clearOnDeviceMiniModel,
+  ensureOnDeviceMiniModelReady,
+  ensureAutomaticOnDeviceMiniModelDownload,
+  exportOnDeviceMiniModelToFiles,
+  getAndroidOfflineRuntimeEmergencyDetail,
+  getLastOfflineRuntimeBreadcrumb,
   getOnDeviceMiniModelStatus,
-  importOnDeviceMiniModel,
-  setOnDeviceMiniModelEnabled,
-  type OnDeviceMiniModelStatus,
+  isAndroidOfflineRuntimeEmergencyDisabled,
+    getOnDeviceMiniModelStorageDiagnostics,
+    importOnDeviceMiniModel,
+    resetOnDeviceMiniModelDownloadState,
+    setOnDeviceMiniModelEnabled,
+    type OnDeviceMiniModelRuntimeBreadcrumb,
+    type OnDeviceMiniModelStatus,
 } from '../lib/onDeviceMiniModel';
 import { getOnlineAiPlan, getPreferredOnlineAiProvider, setOnlineAiPlan, setPreferredOnlineAiProvider, type OnlineAiPlan, type OnlineAiProvider } from '../lib/onlineAiConfig';
 import { supabase } from '../lib/supabase';
+import { deleteUserMemoryFact, getUserMemoryFacts, setUserMemoryFact, type UserMemoryFact } from '../lib/chatMemory';
 import { clearStoredGeneratedTexts, getStoredGeneratedTexts, type StoredGeneratedText } from '../lib/textGenerationEngine';
+import { getThemeMode, setThemeMode, type ThemeMode, useAppTheme } from '../lib/themeEngine';
+import { CHAT_LIMIT_DISABLED, UsageSnapshot, clearUsageState, getUsageSnapshot } from '../lib/usage';
 import { useAppDialog } from '../lib/useAppDialog';
-import { UsageSnapshot, clearUsageState, getUsageSnapshot } from '../lib/usage';
+import { useOfflineAiStatus } from '../lib/useOfflineAiStatus';
 
 const MEMORY_KEYS = [
   'user_memory',
@@ -28,27 +44,53 @@ const MEMORY_KEYS = [
 ] as const;
 
 export default function SettingsScreen() {
+  const { colors } = useAppTheme();
+  const themeStyles = useMemo(() => createStyles(colors), [colors]);
+  const styles = themeStyles;
   const [userEmail, setUserEmail] = useState('');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [emailUpdating, setEmailUpdating] = useState(false);
   const [storageUsed, setStorageUsed] = useState('Calculating...');
   const [usage, setUsage] = useState<UsageSnapshot | null>(null);
-  const [connectivityMode, setConnectivityModeState] = useState<'online' | 'offline'>('online');
   const [generatedTexts, setGeneratedTexts] = useState<StoredGeneratedText[]>([]);
+  const [themeMode, setThemeModeState] = useState<ThemeMode>('dark');
   const [onlineAiPlan, setOnlineAiPlanState] = useState<OnlineAiPlan>('free');
   const [onlineAiProvider, setOnlineAiProviderState] = useState<OnlineAiProvider>('groq');
+  const [connectivityMode, setConnectivityModeState] = useState<AppConnectivityMode>('online');
   const [localMiniStatus, setLocalMiniStatus] = useState<OnDeviceMiniModelStatus | null>(null);
+  const [offlineRuntimeBreadcrumb, setOfflineRuntimeBreadcrumb] = useState<OnDeviceMiniModelRuntimeBreadcrumb | null>(null);
+  const [modelStorageDetail, setModelStorageDetail] = useState('Checking device storage...');
+  const [modelBusy, setModelBusy] = useState(false);
+  const [memoryFacts, setMemoryFacts] = useState<UserMemoryFact[]>([]);
+  const [memoryKeyInput, setMemoryKeyInput] = useState('');
+  const [memoryValueInput, setMemoryValueInput] = useState('');
+  const [memoryBusy, setMemoryBusy] = useState(false);
   const { showDialog, dialogNode } = useAppDialog();
+  const offlineAi = useOfflineAiStatus();
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
-      setUserEmail(session?.user?.email ?? '');
+      const email = session?.user?.email ?? '';
+      setUserEmail(email);
+      setPendingEmail(email);
     });
+    getThemeMode().then(setThemeModeState);
     calcStorage();
     refreshUsage();
     loadGeneratedTexts();
-    getAppConnectivityMode().then(setConnectivityModeState);
     getOnlineAiPlan().then(setOnlineAiPlanState);
     getPreferredOnlineAiProvider().then(setOnlineAiProviderState);
+    getAppConnectivityMode().then(setConnectivityModeState);
     refreshLocalMiniStatus();
+    refreshMemoryFacts();
+
+    const unsubscribeMode = subscribeToAppConnectivityMode((mode) => {
+      setConnectivityModeState(mode);
+    });
+
+    return () => {
+      unsubscribeMode();
+    };
   }, []);
 
   const calcStorage = async () => {
@@ -73,10 +115,30 @@ export default function SettingsScreen() {
     setGeneratedTexts(items);
   };
 
-  const refreshLocalMiniStatus = async () => {
-    const status = await getOnDeviceMiniModelStatus();
-    setLocalMiniStatus(status);
+  const refreshMemoryFacts = async () => {
+    const facts = await getUserMemoryFacts();
+    setMemoryFacts(facts);
   };
+
+  const refreshLocalMiniStatus = async () => {
+    const [status, diagnostics, breadcrumb] = await Promise.all([
+      getOnDeviceMiniModelStatus(),
+      getOnDeviceMiniModelStorageDiagnostics(),
+      getLastOfflineRuntimeBreadcrumb(),
+    ]);
+    setLocalMiniStatus(status);
+    setModelStorageDetail(diagnostics.detail);
+    setOfflineRuntimeBreadcrumb(breadcrumb);
+  };
+
+  useEffect(() => {
+    if (connectivityMode !== 'offline' || localMiniStatus?.ready) {
+      return;
+    }
+
+    setAppConnectivityMode('online').catch(() => {});
+    setConnectivityModeState('online');
+  }, [connectivityMode, localMiniStatus?.ready]);
 
   const clearData = (label: string, key: string) => {
     showDialog({
@@ -145,8 +207,13 @@ export default function SettingsScreen() {
           label: 'Clear',
           variant: 'danger',
           onPress: async () => {
-            await AsyncStorage.multiRemove([...MEMORY_KEYS]);
+            const keys = await AsyncStorage.getAllKeys();
+            const scopedMemoryKeys = keys.filter(
+              (key) => key === 'chat_memory_v1' || key.startsWith('chat_memory_v1:') || key === 'mastery_memory' || key.startsWith('mastery_memory:')
+            );
+            await AsyncStorage.multiRemove([...MEMORY_KEYS, ...scopedMemoryKeys]);
             await calcStorage();
+            await refreshMemoryFacts();
             showDialog({ title: 'Done', message: 'AI memory cleared.' });
           },
         },
@@ -174,19 +241,15 @@ export default function SettingsScreen() {
     });
   };
 
-  const handleConnectivityToggle = async (enabled: boolean) => {
-    const nextMode = enabled ? 'online' : 'offline';
-    setConnectivityModeState(nextMode);
-    await setAppConnectivityMode(nextMode);
-  };
-
   const handlePremiumPress = () => {
     showDialog({
       title: onlineAiPlan === 'premium' ? 'Switch back to Free?' : 'Enable Premium mode?',
       message:
         onlineAiPlan === 'premium'
-          ? 'Free mode locks online AI to Groq and uses the daily limiter.'
-          : 'Premium mode unlocks provider switching and stops using the free daily chat limiter on this device.',
+          ? CHAT_LIMIT_DISABLED
+            ? 'Free mode uses the default online AI without a daily chat cap.'
+            : 'Free mode uses the default online AI and follows the daily limiter.'
+          : 'Premium mode unlocks provider switching and stronger provider controls on this device.',
       actions: [
         { label: 'Cancel' },
         {
@@ -211,22 +274,39 @@ export default function SettingsScreen() {
     setOnlineAiProviderState(provider);
   };
 
-  const handleImportLocalMiniModel = async () => {
-    try {
-      const config = await importOnDeviceMiniModel();
-      await refreshLocalMiniStatus();
-      if (config) {
-        showDialog({
-          title: 'Mini Lite model added',
-          message: `${config.fileName} is now installed for on-device AI. Use a development build to run it.`,
-        });
-      }
-    } catch (error) {
+  const handleConnectivityModeChange = async (mode: AppConnectivityMode) => {
+    if (mode === 'offline' && offlineAi.repairing) {
       showDialog({
-        title: 'Model import failed',
-        message: error instanceof Error ? error.message : 'The model file could not be imported.',
+        title: 'Offline AI unavailable',
+        message: offlineAi.detail || 'Offline AI is temporarily unavailable on Android while a crash fix rolls out.',
       });
+      return;
     }
+
+    if (mode === 'offline') {
+      const readiness = await ensureOnDeviceMiniModelReady({ forceHealthCheck: true, repairIfNeeded: true });
+      if (!readiness.runtimeReady) {
+        await setAppConnectivityMode('online');
+        setConnectivityModeState('online');
+        await refreshLocalMiniStatus();
+        showDialog({
+          title: isAndroidOfflineRuntimeEmergencyDisabled() ? 'Offline AI unavailable' : 'Offline AI not ready',
+          message: readiness.detail || 'Install and verify Offline AI first, then switch chat mode to offline.',
+        });
+        return;
+      }
+    }
+
+    if (mode === 'offline' && !localMiniStatus?.ready) {
+      showDialog({
+        title: isAndroidOfflineRuntimeEmergencyDisabled() ? 'Offline AI unavailable' : 'Offline AI not ready',
+        message: localMiniStatus?.detail || 'Install and verify Offline AI first, then switch chat mode to offline.',
+      });
+      return;
+    }
+
+    await setAppConnectivityMode(mode);
+    setConnectivityModeState(mode);
   };
 
   const handleToggleLocalMini = async (enabled: boolean) => {
@@ -234,9 +314,77 @@ export default function SettingsScreen() {
     await refreshLocalMiniStatus();
   };
 
+  const handleDownloadLocalMiniModel = async () => {
+    setModelBusy(true);
+    try {
+      const diagnostics = await getOnDeviceMiniModelStorageDiagnostics();
+      setModelStorageDetail(diagnostics.detail);
+      if (!diagnostics.enoughSpace) {
+        showDialog({ title: 'Not enough storage', message: diagnostics.detail });
+        return;
+      }
+
+      await ensureAutomaticOnDeviceMiniModelDownload({ force: true });
+      await refreshLocalMiniStatus();
+      showDialog({
+        title: isAndroidOfflineRuntimeEmergencyDisabled() ? 'Offline AI downloaded' : 'Offline AI installed',
+        message: isAndroidOfflineRuntimeEmergencyDisabled()
+          ? getAndroidOfflineRuntimeEmergencyDetail()
+          : 'The GGUF model is ready in private device storage.',
+      });
+    } catch (error) {
+      showDialog({
+        title: 'Offline AI download failed',
+        message: error instanceof Error ? error.message : 'The offline AI model could not be downloaded.',
+      });
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
+  const handleImportLocalMiniModel = async () => {
+    setModelBusy(true);
+    try {
+      const imported = await importOnDeviceMiniModel();
+      if (!imported) {
+        return;
+      }
+
+      await refreshLocalMiniStatus();
+      showDialog({
+        title: 'Offline AI imported',
+        message: isAndroidOfflineRuntimeEmergencyDisabled()
+          ? getAndroidOfflineRuntimeEmergencyDetail()
+          : `${imported.fileName} was copied into private device storage.`,
+      });
+    } catch (error) {
+      showDialog({
+        title: 'Import failed',
+        message: error instanceof Error ? error.message : 'The GGUF file could not be imported.',
+      });
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
+  const handleExportLocalMiniModel = async () => {
+    setModelBusy(true);
+    try {
+      const result = await exportOnDeviceMiniModelToFiles();
+      showDialog({ title: 'Saved to Files', message: result.detail });
+    } catch (error) {
+      showDialog({
+        title: 'Save to Files failed',
+        message: error instanceof Error ? error.message : 'The model could not be copied to Files.',
+      });
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
   const handleRemoveLocalMiniModel = () => {
     showDialog({
-      title: 'Remove local Mini Lite model?',
+      title: 'Remove offline AI model?',
       message: 'This deletes the stored GGUF model from the app and turns off on-device AI.',
       actions: [
         { label: 'Cancel' },
@@ -246,82 +394,290 @@ export default function SettingsScreen() {
           onPress: async () => {
             await clearOnDeviceMiniModel();
             await refreshLocalMiniStatus();
-            showDialog({ title: 'Removed', message: 'The local Mini Lite model was removed from this device.' });
+            showDialog({ title: 'Removed', message: 'The offline AI model was removed from this device.' });
           },
         },
       ],
     });
   };
 
+  const resetModelDownloadState = async () => {
+    await resetOnDeviceMiniModelDownloadState();
+    await refreshLocalMiniStatus();
+    await Updates.reloadAsync();
+  };
+
+  const clearSavedArticles = () => {
+    showDialog({
+      title: 'Clear Saved Articles?',
+      message: 'This removes saved encyclopedia articles and uploaded reading from Library.',
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: 'Clear',
+          variant: 'danger',
+          onPress: async () => {
+            await AsyncStorage.multiRemove([ENCYCLOPEDIA_KEY, USER_LIBRARY_KEY, LEGACY_LIBRARY_KEY]);
+            await calcStorage();
+            showDialog({ title: 'Done', message: 'Saved articles cleared.' });
+          },
+        },
+      ],
+    });
+  };
+
+  const handleChangeEmail = async () => {
+    const nextEmail = pendingEmail.trim().toLowerCase();
+
+    if (!nextEmail) {
+      showDialog({ title: 'Email required', message: 'Enter the new email address you want to use.' });
+      return;
+    }
+
+    setEmailUpdating(true);
+    try {
+      const { data, error } = await supabase.auth.updateUser({ email: nextEmail });
+      if (error) {
+        throw error;
+      }
+
+      const updatedEmail = data.user?.email ?? nextEmail;
+      setUserEmail(updatedEmail);
+      setPendingEmail(updatedEmail);
+      showDialog({
+        title: 'Email updated',
+        message: 'Your email change request was submitted successfully.',
+      });
+    } catch (error) {
+      console.error('[settings] Email update failed', error);
+      showDialog({
+        title: 'Email update failed',
+        message: error instanceof Error ? error.message : 'The email address could not be updated.',
+      });
+    } finally {
+      setEmailUpdating(false);
+    }
+  };
+
   const signOut = async () => {
     await supabase.auth.signOut();
+    router.replace('/auth' as never);
+  };
+
+  const handleSaveMemoryFact = async () => {
+    const key = memoryKeyInput.trim();
+    const value = memoryValueInput.trim();
+
+    if (!key || !value) {
+      showDialog({
+        title: 'Profile info needed',
+        message: 'Enter both a profile label and the detail you want offline AI to remember.',
+      });
+      return;
+    }
+
+    setMemoryBusy(true);
+    try {
+      await setUserMemoryFact({
+        key,
+        value,
+        sourceText: `Manual profile update from settings: ${key} = ${value}`,
+      });
+      setMemoryKeyInput('');
+      setMemoryValueInput('');
+      await refreshMemoryFacts();
+      await calcStorage();
+      showDialog({
+        title: 'Profile saved',
+        message: 'Offline AI can now use this detail as part of your private profile.',
+      });
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const handleDeleteMemoryFact = (key: string) => {
+    showDialog({
+      title: 'Remove profile detail?',
+      message: 'This deletes the saved detail from your offline AI profile on this device.',
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: 'Remove',
+          variant: 'danger',
+          onPress: async () => {
+            await deleteUserMemoryFact(key);
+            await refreshMemoryFacts();
+            await calcStorage();
+            showDialog({ title: 'Removed', message: 'That profile detail was deleted.' });
+          },
+        },
+      ],
+    });
+  };
+
+  const handleThemeToggle = async (newMode: ThemeMode) => {
+    await setThemeMode(newMode);
+    setThemeModeState(newMode);
+    // Will need to refresh the app to apply theme changes globally
+    showDialog({
+      title: 'Theme Updated',
+      message: 'The app theme has been changed. Restart the app to see the changes applied everywhere.',
+    });
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={{ padding: 20 }}>
+    <ScrollView style={themeStyles.container} contentContainerStyle={{ padding: 20 }}>
       {/* Account */}
-      <Text style={styles.section}>ACCOUNT</Text>
-      <View style={styles.card}>
-        <Text style={styles.cardLabel}>Signed in as</Text>
-        <Text style={styles.cardValue}>{userEmail}</Text>
+      <Text style={themeStyles.section}>ACCOUNT</Text>
+      <View style={themeStyles.card}>
+        <Text style={themeStyles.cardLabel}>Signed in as</Text>
+        <Text style={themeStyles.cardValue}>{userEmail}</Text>
       </View>
-      <View style={styles.card}>
-        <Text style={styles.cardLabel}>Plan</Text>
-        <Text style={[styles.cardValue, { color: onlineAiPlan === 'premium' ? '#8ef6c8' : '#e94560' }]}>
+      <View style={themeStyles.cardColumn}>
+        <Text style={themeStyles.cardValue}>Change Email</Text>
+        <TextInput
+          style={themeStyles.input}
+          value={pendingEmail}
+          onChangeText={setPendingEmail}
+          placeholder="new@email.com"
+          placeholderTextColor="#7f8aa8"
+          autoCapitalize="none"
+          keyboardType="email-address"
+        />
+        <TouchableOpacity style={[themeStyles.providerBtn, emailUpdating && themeStyles.providerBtnDisabled]} onPress={handleChangeEmail} disabled={emailUpdating}>
+          <Text style={themeStyles.providerBtnText}>{emailUpdating ? 'Updating...' : 'Update Email'}</Text>
+        </TouchableOpacity>
+      </View>
+      <View style={themeStyles.card}>
+        <Text style={themeStyles.cardLabel}>Plan</Text>
+        <Text style={[themeStyles.cardValue, { color: onlineAiPlan === 'premium' ? colors.statusSuccess : colors.accentPrimary }]}>
           {onlineAiPlan === 'premium' ? 'Premium' : 'Free'}
         </Text>
       </View>
-      <TouchableOpacity style={styles.premiumBtn} onPress={handlePremiumPress}>
-        <Text style={styles.premiumBtnText}>{onlineAiPlan === 'premium' ? 'Switch to Free Mode' : 'Enable Premium Mode'}</Text>
+      <TouchableOpacity style={themeStyles.premiumBtn} onPress={handlePremiumPress}>
+        <Text style={themeStyles.premiumBtnText}>{onlineAiPlan === 'premium' ? 'Switch to Free Mode' : 'Enable Premium Mode'}</Text>
       </TouchableOpacity>
 
+      <Text style={styles.section}>APPEARANCE</Text>
+      <View style={styles.cardColumn}>
+        <Text style={styles.cardLabel}>Theme</Text>
+        <Text style={styles.modeText}>{themeMode === 'light' ? 'Light mode' : 'Dark mode'}</Text>
+        <View style={styles.modeRow}>
+          <TouchableOpacity
+            style={[styles.providerBtn, themeMode === 'dark' && styles.providerBtnActive]}
+            onPress={() => handleThemeToggle('dark')}
+          >
+            <Text style={styles.providerBtnText}>Dark</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.providerBtn, themeMode === 'light' && styles.providerBtnActive]}
+            onPress={() => handleThemeToggle('light')}
+          >
+            <Text style={styles.providerBtnText}>Light</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
       <Text style={styles.section}>ONLINE AI</Text>
+      <View style={styles.cardColumn}>
+        <Text style={styles.cardLabel}>Chat mode</Text>
+        <Text style={styles.modeText}>
+          {connectivityMode === 'online'
+            ? 'Messages prefer internet AI when available.'
+            : 'Messages stay on-device when offline AI is installed.'}
+        </Text>
+        <View style={styles.providerRow}>
+          <TouchableOpacity
+            style={[styles.providerBtn, connectivityMode === 'online' && styles.providerBtnActive]}
+            onPress={() => handleConnectivityModeChange('online')}
+          >
+            <Text style={styles.providerBtnText}>Online</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.providerBtn, connectivityMode === 'offline' && styles.providerBtnActive]}
+            onPress={() => handleConnectivityModeChange('offline')}
+          >
+            <Text style={styles.providerBtnText}>Offline</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
       <View style={styles.cardColumn}>
         <Text style={styles.cardLabel}>Provider</Text>
         <Text style={styles.modeText}>
           {onlineAiPlan === 'free'
-            ? 'Free mode uses Groq and follows the daily online chat limiter.'
-            : 'Premium mode can switch between Groq and Gemini and does not use the free daily Ask limiter.'}
+            ? CHAT_LIMIT_DISABLED
+              ? 'Free mode uses the default online AI with no daily chat cap.'
+              : 'Free mode uses the default online AI and follows the daily online chat limiter.'
+            : 'Premium mode uses the best available online AI.'}
         </Text>
         <View style={styles.providerRow}>
           <TouchableOpacity
             style={[styles.providerBtn, (onlineAiPlan === 'free' || onlineAiProvider === 'groq') && styles.providerBtnActive]}
             onPress={() => handleProviderChange('groq')}
           >
-            <Text style={styles.providerBtnText}>Groq</Text>
+            <Text style={styles.providerBtnText}>Default</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.providerBtn, onlineAiPlan === 'premium' && onlineAiProvider === 'gemini' && styles.providerBtnActive, onlineAiPlan === 'free' && styles.providerBtnDisabled]}
             onPress={() => onlineAiPlan === 'premium' && handleProviderChange('gemini')}
           >
-            <Text style={styles.providerBtnText}>Gemini</Text>
+            <Text style={styles.providerBtnText}>Backup</Text>
           </TouchableOpacity>
         </View>
       </View>
 
-      <Text style={styles.section}>USAGE</Text>
-      <View style={styles.modeCard}>
-        <View style={styles.modeCopy}>
-          <Text style={styles.cardLabel}>App mode</Text>
-          <Text style={styles.modeText}>
-            {connectivityMode === 'online'
-              ? 'Online mode allows network-backed AI features when provider access is ready.'
-              : 'Offline mode keeps Ask and Notebook on local content only.'}
-          </Text>
-        </View>
-        <View style={styles.modeControl}>
-          <Text style={styles.modeBadge}>{connectivityMode === 'online' ? 'Online' : 'Offline'}</Text>
-          <Switch
-            value={connectivityMode === 'online'}
-            onValueChange={handleConnectivityToggle}
-            trackColor={{ false: '#223156', true: '#e94560' }}
-            thumbColor="#ffffff"
-          />
-        </View>
+      <Text style={styles.section}>PRIVATE PROFILE</Text>
+      <View style={styles.cardColumn}>
+        <Text style={styles.cardLabel}>What offline AI knows about you</Text>
+        <Text style={styles.modeText}>
+          Edit the private profile used for long offline conversations. Keep it short and personal, like your name, goals, preferences, personality, or writing style.
+        </Text>
+        {memoryFacts.length === 0 ? (
+          <View style={styles.memoryEmptyCard}>
+            <Text style={styles.modeText}>No private profile details saved yet.</Text>
+          </View>
+        ) : (
+          memoryFacts.slice(0, 12).map((fact) => (
+            <View key={fact.key} style={styles.memoryFactCard}>
+              <View style={styles.memoryFactCopy}>
+                <Text style={styles.memoryFactKey}>{fact.key.replace(/_/g, ' ')}</Text>
+                <Text style={styles.memoryFactValue}>{fact.value}</Text>
+                <Text style={styles.memoryFactMeta}>
+                  {fact.category.replace(/_/g, ' ')} • {new Date(fact.updatedAt).toLocaleDateString()}
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.memoryRemoveBtn} onPress={() => handleDeleteMemoryFact(fact.key)}>
+                <Text style={styles.memoryRemoveBtnText}>Remove</Text>
+              </TouchableOpacity>
+            </View>
+          ))
+        )}
+        <TextInput
+          style={styles.input}
+          value={memoryKeyInput}
+          onChangeText={setMemoryKeyInput}
+          placeholder="Profile label, like name or personality"
+          placeholderTextColor="#7f8aa8"
+          autoCapitalize="none"
+        />
+        <TextInput
+          style={[styles.input, styles.memoryValueInput]}
+          value={memoryValueInput}
+          onChangeText={setMemoryValueInput}
+          placeholder="What should offline AI remember about you?"
+          placeholderTextColor="#7f8aa8"
+          multiline
+        />
+        <TouchableOpacity style={[styles.providerBtn, memoryBusy && styles.providerBtnDisabled]} onPress={handleSaveMemoryFact} disabled={memoryBusy}>
+          <Text style={styles.providerBtnText}>{memoryBusy ? 'Saving...' : 'Save Private Profile Detail'}</Text>
+        </TouchableOpacity>
       </View>
+
+      <Text style={styles.section}>USAGE</Text>
       <View style={styles.card}>
-        <Text style={styles.cardLabel}>Chat AI messages left</Text>
-        <Text style={styles.cardValue}>{usage ? `${usage.chatRemaining}/${usage.chatLimit}` : '...'}</Text>
+        <Text style={styles.cardLabel}>{CHAT_LIMIT_DISABLED ? 'Chat AI messages' : 'Chat AI messages left'}</Text>
+        <Text style={styles.cardValue}>{CHAT_LIMIT_DISABLED ? 'Unlimited' : usage ? `${usage.chatRemaining}/${usage.chatLimit}` : '...'}</Text>
       </View>
       <View style={styles.card}>
         <Text style={styles.cardLabel}>Quiz questions left</Text>
@@ -329,35 +685,79 @@ export default function SettingsScreen() {
       </View>
       <Text style={styles.section}>ON-DEVICE AI</Text>
       <View style={styles.cardColumn}>
-        <Text style={styles.cardValue}>Mini Lite local model</Text>
+        <Text style={styles.cardLabel}>Model status</Text>
+        <Text style={styles.modeText}>{localMiniStatus?.detail || 'No offline model installed yet.'}</Text>
+        <Text style={styles.modeText}>{modelStorageDetail}</Text>
+        <Text style={styles.cardLabel}>Last offline runtime step</Text>
         <Text style={styles.modeText}>
-          {localMiniStatus?.detail || 'Checking local Mini Lite status...'}
+          {offlineRuntimeBreadcrumb
+            ? `${offlineRuntimeBreadcrumb.step} • ${new Date(offlineRuntimeBreadcrumb.at).toLocaleString()}`
+            : 'No offline runtime step recorded yet.'}
         </Text>
         <Text style={styles.modeText}>
-          Use a GGUF model around 1GB and run the app in a development build to unlock real on-device generation.
+          {offlineRuntimeBreadcrumb?.detail || 'After a crash and reopen, this will show the last offline AI step PocketScholar reached.'}
         </Text>
         <View style={styles.modeRow}>
-          <Text style={styles.cardLabel}>Model enabled</Text>
+          <Text style={styles.cardValue}>Offline AI enabled</Text>
           <Switch
-            value={localMiniStatus?.ready || localMiniStatus?.reason === 'native_unavailable'}
+            value={Boolean(localMiniStatus?.config) && localMiniStatus?.config?.enabled !== false}
             onValueChange={handleToggleLocalMini}
-            disabled={!localMiniStatus?.config}
+            disabled={!localMiniStatus?.config || offlineAi.repairing || modelBusy}
             trackColor={{ false: '#223156', true: '#e94560' }}
             thumbColor="#ffffff"
           />
         </View>
-        <View style={styles.providerRow}>
-          <TouchableOpacity style={styles.providerBtn} onPress={handleImportLocalMiniModel}>
-            <Text style={styles.providerBtnText}>Import GGUF</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.providerBtn, !localMiniStatus?.config && styles.providerBtnDisabled]}
-            onPress={handleRemoveLocalMiniModel}
-            disabled={!localMiniStatus?.config}
-          >
-            <Text style={styles.providerBtnText}>Remove Model</Text>
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity
+          style={[styles.providerBtn, !localMiniStatus?.config && styles.providerBtnDisabled]}
+          onPress={handleRemoveLocalMiniModel}
+          disabled={!localMiniStatus?.config || modelBusy}
+        >
+          <Text style={styles.providerBtnText}>Delete Model</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.providerBtn, modelBusy && styles.providerBtnDisabled]}
+          onPress={handleDownloadLocalMiniModel}
+          disabled={modelBusy}
+        >
+          <Text style={styles.providerBtnText}>{modelBusy ? 'Working...' : 'Download / Reinstall Model'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.providerBtn, modelBusy && styles.providerBtnDisabled]}
+          onPress={handleImportLocalMiniModel}
+          disabled={modelBusy}
+        >
+          <Text style={styles.providerBtnText}>Import GGUF File</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.providerBtn, (!localMiniStatus?.config || modelBusy) && styles.providerBtnDisabled]}
+          onPress={handleExportLocalMiniModel}
+          disabled={!localMiniStatus?.config || modelBusy}
+        >
+          <Text style={styles.providerBtnText}>Save Copy To Files</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.providerBtn, modelBusy && styles.providerBtnDisabled]}
+          onPress={resetModelDownloadState}
+          disabled={modelBusy}
+        >
+          <Text style={styles.providerBtnText}>Reset model download state</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.providerBtn}
+          onPress={() => router.push('/offline-ai-debug' as never)}
+        >
+          <Text style={styles.providerBtnText}>Open offline AI debug log</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.providerBtn, modelBusy && styles.providerBtnDisabled]}
+          onPress={async () => {
+            await clearLastOfflineRuntimeBreadcrumb();
+            setOfflineRuntimeBreadcrumb(null);
+          }}
+          disabled={modelBusy}
+        >
+          <Text style={styles.providerBtnText}>Clear last offline runtime step</Text>
+        </TouchableOpacity>
       </View>
       {/* Storage */}
       <Text style={styles.section}>STORAGE</Text>
@@ -392,7 +792,7 @@ export default function SettingsScreen() {
 
       {/* Clear options */}
       <Text style={styles.section}>CLEAR DATA</Text>
-      <TouchableOpacity style={styles.clearBtn} onPress={() => clearData('Saved Articles', 'explore_saved_pages')}>
+      <TouchableOpacity style={styles.clearBtn} onPress={clearSavedArticles}>
         <Text style={styles.clearBtnText}>Clear Saved Articles</Text>
       </TouchableOpacity>
       <TouchableOpacity style={styles.clearBtn} onPress={() => clearData('Quiz Library', 'quiz_library')}>
@@ -431,31 +831,38 @@ export default function SettingsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  container:    { flex: 1, backgroundColor: '#0d0d1a' },
-  section:      { color: '#a0a0b0', fontSize: 10, fontWeight: '700', letterSpacing: 2, marginBottom: 10, marginTop: 24 },
-  card:         { backgroundColor: '#16213e', borderRadius: 12, padding: 16, marginBottom: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderWidth: 1, borderColor: '#1e1e3a' },
-  cardColumn:   { backgroundColor: '#16213e', borderRadius: 12, padding: 16, marginBottom: 8, borderWidth: 1, borderColor: '#1e1e3a' },
-  modeCard:     { backgroundColor: '#16213e', borderRadius: 12, padding: 16, marginBottom: 8, borderWidth: 1, borderColor: '#1e1e3a', flexDirection: 'row', gap: 12, alignItems: 'center' },
-  modeCopy:     { flex: 1 },
-  modeControl:  { alignItems: 'flex-end', gap: 8 },
-  modeRow:      { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 },
-  modeBadge:    { color: '#fda4af', fontSize: 12, fontWeight: '700' },
-  modeText:     { color: '#a0a0b0', fontSize: 12, lineHeight: 18, marginTop: 4 },
-  cardLabel:    { color: '#a0a0b0', fontSize: 14 },
-  cardValue:    { color: '#ffffff', fontSize: 14, fontWeight: '700' },
-  previewText:  { color: '#dbe3ff', fontSize: 13, lineHeight: 20, marginTop: 10 },
-  premiumBtn:   { backgroundColor: '#2b1020', borderRadius: 12, padding: 16, marginBottom: 8, borderWidth: 1, borderColor: '#4c1d2f', alignItems: 'center' },
-  premiumBtnText:{ color: '#fda4af', fontSize: 14, fontWeight: '700' },
-  providerRow:  { flexDirection: 'row', gap: 10, marginTop: 12 },
-  providerBtn:  { flex: 1, backgroundColor: '#10192f', borderRadius: 10, paddingVertical: 12, alignItems: 'center', borderWidth: 1, borderColor: '#223156' },
-  providerBtnActive: { borderColor: '#e94560', backgroundColor: '#2b1020' },
-  providerBtnDisabled: { opacity: 0.45 },
-  providerBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
-  clearBtn:     { backgroundColor: '#16213e', borderRadius: 12, padding: 16, marginBottom: 8, borderWidth: 1, borderColor: '#1e1e3a' },
-  clearAllBtn:  { borderColor: '#e94560' },
-  clearBtnText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
-  signOutBtn:   { backgroundColor: '#e94560', borderRadius: 12, padding: 16, alignItems: 'center', marginTop: 24 },
-  signOutText:  { color: '#ffffff', fontSize: 16, fontWeight: '800' },
-  version:      { color: '#3a3a5a', fontSize: 12, textAlign: 'center', marginTop: 24 },
-});
+const createStyles = (colors: ReturnType<typeof useAppTheme>['colors']) =>
+  StyleSheet.create({
+    container: { flex: 1, backgroundColor: colors.bgPrimary },
+    section: { color: colors.textTertiary, fontSize: 10, fontWeight: '700', letterSpacing: 2, marginBottom: 10, marginTop: 24 },
+    card: { backgroundColor: colors.cardBgAlt, borderRadius: 12, padding: 16, marginBottom: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderWidth: 1, borderColor: colors.borderLight },
+    cardColumn: { backgroundColor: colors.cardBgAlt, borderRadius: 12, padding: 16, marginBottom: 8, borderWidth: 1, borderColor: colors.borderLight },
+    modeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 },
+    modeText: { color: colors.textTertiary, fontSize: 12, lineHeight: 18, marginTop: 4 },
+    cardLabel: { color: colors.textTertiary, fontSize: 14 },
+    cardValue: { color: colors.textPrimary, fontSize: 14, fontWeight: '700' },
+    input: { marginTop: 12, marginBottom: 12, backgroundColor: colors.inputBg, color: colors.textPrimary, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, borderColor: colors.borderDefault, fontSize: 14 },
+    previewText: { color: colors.textSecondary, fontSize: 13, lineHeight: 20, marginTop: 10 },
+    premiumBtn: { backgroundColor: colors.statusErrorBg, borderRadius: 12, padding: 16, marginBottom: 8, borderWidth: 1, borderColor: colors.statusErrorBorder, alignItems: 'center' },
+    premiumBtnText: { color: colors.statusErrorText, fontSize: 14, fontWeight: '700' },
+    providerRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+    providerBtn: { flex: 1, backgroundColor: colors.inputBg, borderRadius: 10, paddingVertical: 12, alignItems: 'center', borderWidth: 1, borderColor: colors.borderDefault },
+    providerBtnActive: { borderColor: colors.accentPrimary, backgroundColor: colors.statusErrorBg },
+    providerBtnDisabled: { opacity: 0.45 },
+    providerBtnText: { color: colors.textPrimary, fontSize: 13, fontWeight: '700' },
+    memoryEmptyCard: { marginTop: 12, backgroundColor: colors.inputBg, borderRadius: 10, padding: 14, borderWidth: 1, borderColor: colors.borderDefault },
+    memoryFactCard: { marginTop: 12, backgroundColor: colors.inputBg, borderRadius: 12, padding: 14, borderWidth: 1, borderColor: colors.borderDefault, flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+    memoryFactCopy: { flex: 1 },
+    memoryFactKey: { color: colors.textPrimary, fontSize: 13, fontWeight: '700', textTransform: 'capitalize' },
+    memoryFactValue: { color: colors.textSecondary, fontSize: 13, lineHeight: 19, marginTop: 6 },
+    memoryFactMeta: { color: colors.textTertiary, fontSize: 11, marginTop: 8, textTransform: 'capitalize' },
+    memoryRemoveBtn: { backgroundColor: colors.cardBgAlt, borderRadius: 999, borderWidth: 1, borderColor: colors.borderDefault, paddingHorizontal: 12, paddingVertical: 8 },
+    memoryRemoveBtnText: { color: colors.textPrimary, fontSize: 12, fontWeight: '700' },
+    memoryValueInput: { minHeight: 96, textAlignVertical: 'top' },
+    clearBtn: { backgroundColor: colors.cardBgAlt, borderRadius: 12, padding: 16, marginBottom: 8, borderWidth: 1, borderColor: colors.borderLight },
+    clearAllBtn: { borderColor: colors.accentPrimary },
+    clearBtnText: { color: colors.textPrimary, fontSize: 14, fontWeight: '600' },
+    signOutBtn: { backgroundColor: colors.accentPrimary, borderRadius: 12, padding: 16, alignItems: 'center', marginTop: 24 },
+    signOutText: { color: colors.buttonText, fontSize: 16, fontWeight: '800' },
+    version: { color: colors.textTertiary, fontSize: 12, textAlign: 'center', marginTop: 24 },
+  });

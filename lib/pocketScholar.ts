@@ -25,7 +25,9 @@ const DEFAULT_FETCH_TIMEOUT_MS = 15000;
 function normalizeSection(section: unknown): PocketScholarSection | null {
   if (!section || typeof section !== 'object') return null;
 
-  const heading = 'heading' in section ? String(section.heading ?? '').trim() : '';
+  const heading =
+    ('heading' in section ? String(section.heading ?? '').trim() : '') ||
+    ('title' in section ? String(section.title ?? '').trim() : '');
   const content = 'content' in section ? String(section.content ?? '').trim() : '';
   if (!heading && !content) return null;
 
@@ -33,6 +35,20 @@ function normalizeSection(section: unknown): PocketScholarSection | null {
     heading: heading || 'Overview',
     content,
   };
+}
+
+function normalizeSource(source: unknown) {
+  if (typeof source === 'string') {
+    return source.trim();
+  }
+
+  if (source && typeof source === 'object') {
+    const name = 'name' in source ? String(source.name ?? '').trim() : '';
+    const url = 'url' in source ? String(source.url ?? '').trim() : '';
+    return [name, url].filter(Boolean).join(' - ').trim();
+  }
+
+  return '';
 }
 
 function cleanText(value: unknown) {
@@ -51,45 +67,76 @@ function splitIntoSentences(text: string) {
     .filter(Boolean);
 }
 
+function uniqueStrings(values: string[]) {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+function splitTextIntoSections(text: string, sectionCount = 3) {
+  const sentences = splitIntoSentences(text);
+  if (sentences.length === 0) return [];
+
+  const chunkSize = Math.max(2, Math.ceil(sentences.length / sectionCount));
+  const sections: PocketScholarSection[] = Array.from({ length: sectionCount }, (_, index) => {
+    const start = index * chunkSize;
+    const content = sentences.slice(start, start + chunkSize).join(' ').trim();
+    const headings = ['Overview', 'Important details', 'Why it matters', 'Study summary', 'Deeper dive', 'Review and connections'];
+    return {
+      heading: headings[index] ?? `Section ${index + 1}`,
+      content,
+    };
+  }).filter((section) => section.content.length > 20);
+
+  return sections;
+}
+
 function makeSummary(topic: string, subject: string, text: string) {
   const sentences = splitIntoSentences(text);
+  if (sentences.length >= 3) {
+    return sentences.slice(0, 3).join(' ');
+  }
   if (sentences.length >= 2) {
     return sentences.slice(0, 2).join(' ');
   }
 
   const compact = cleanText(text);
-  if (compact.length >= 80) {
-    return compact.slice(0, 220).trim();
+  if (compact.length >= 120) {
+    return compact.slice(0, 240).trim();
   }
 
-  return `${topic} is part of ${subject}. This offline study note gives a basic overview, key ideas, and important facts to help with revision.`;
+  return `${topic} is part of ${subject}. This study note explains the topic with a clear overview, important details, and key facts for revision.`;
 }
 
-function buildFallbackSections(topic: string, summary: string, text: string): PocketScholarSection[] {
+function buildFallbackSections(topic: string, summary: string, text: string, sectionCount = 3): PocketScholarSection[] {
+  const sections = splitTextIntoSections(text, sectionCount);
+  if (sections.length >= 2) {
+    return sections;
+  }
+
   const sentences = splitIntoSentences(text);
   const overviewSentences = sentences.slice(0, 3);
   const detailSentences = sentences.slice(3, 7);
 
-  const sections: PocketScholarSection[] = [
+  const fallbackSections: PocketScholarSection[] = [
     {
       heading: 'Overview',
       content: overviewSentences.join(' ').trim() || summary,
     },
+    {
+      heading: 'Why it matters',
+      content:
+        detailSentences.join(' ').trim() ||
+        `${topic} is useful because it helps students understand a core idea inside this subject and connect it to related topics.`,
+    },
   ];
 
-  if (detailSentences.length > 0) {
-    sections.push({
-      heading: 'Important Details',
-      content: detailSentences.join(' ').trim(),
-    });
-  } else {
-    sections.push({
-      heading: 'Why It Matters',
-      content: `${topic} is useful because it helps students understand a core idea inside this subject and connect it to related topics.`,
+  if (sentences.length > 7) {
+    fallbackSections.push({
+      heading: 'Key ideas',
+      content: sentences.slice(7, 12).join(' ').trim() || `${topic} has several related ideas that are important for strong revision.`,
     });
   }
 
-  return sections;
+  return fallbackSections;
 }
 
 function makeKeyFacts(topic: string, subject: string, summary: string, sections: PocketScholarSection[], keyFacts: string[]) {
@@ -102,9 +149,9 @@ function makeKeyFacts(topic: string, subject: string, summary: string, sections:
     .flatMap(splitIntoSentences)
     .filter((sentence) => sentence.length > 25);
 
-  const fallbackFacts = sentencePool.slice(0, 4);
+  const fallbackFacts = uniqueStrings(sentencePool).slice(0, 5);
   while (fallbackFacts.length < 3) {
-    fallbackFacts.push(`${topic} is an important concept within ${subject}.`);
+    fallbackFacts.push(`${topic} is a central concept in ${subject} and is best learned through reading and self-explanation.`);
   }
 
   return fallbackFacts.slice(0, 5);
@@ -122,7 +169,8 @@ function ensureReadableSections(topic: string, summary: string, sections: Pocket
     return cleanedSections;
   }
 
-  return buildFallbackSections(topic, summary, text);
+  const sectionCount = text.length > 900 ? 5 : 3;
+  return buildFallbackSections(topic, summary, text, sectionCount);
 }
 
 function buildFullText(summary: string, sections: PocketScholarSection[], keyFacts: string[]) {
@@ -132,12 +180,17 @@ function buildFullText(summary: string, sections: PocketScholarSection[], keyFac
     .trim();
 }
 
+export type PocketScholarTopicDepth = 'standard' | 'extended';
+
 export async function fetchPocketScholarTopic(
   topic: string,
   subject: string,
-  options: { timeoutMs?: number } = {}
+  options: { timeoutMs?: number; depth?: PocketScholarTopicDepth } = {}
 ): Promise<PocketScholarTopicContent> {
   const params = new URLSearchParams({ topic, subject });
+  if (options.depth === 'extended') {
+    params.set('depth', 'extended');
+  }
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -158,6 +211,12 @@ export async function fetchPocketScholarTopic(
   }
 
   if (!response.ok) {
+    if (response.status === 429) {
+      throw new Error('PocketScholar rate limited (429). Please wait a moment and try again.');
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      throw new Error(`PocketScholar temporarily unavailable (${response.status}). Retry shortly.`);
+    }
     throw new Error(`PocketScholar topic request failed with status ${response.status}`);
   }
 
@@ -166,7 +225,7 @@ export async function fetchPocketScholarTopic(
   const requestedSubject = cleanText(data.subject ?? subject) || subject;
   const sections = Array.isArray(data.sections) ? data.sections.map(normalizeSection).filter(Boolean) as PocketScholarSection[] : [];
   const keyFacts = Array.isArray(data.keyFacts) ? data.keyFacts.map((fact) => cleanText(fact)).filter(Boolean) : [];
-  const sources = Array.isArray(data.sources) ? data.sources.map((source) => String(source).trim()).filter(Boolean) : [];
+  const sources = Array.isArray(data.sources) ? data.sources.map(normalizeSource).filter(Boolean) : [];
   const rawText = cleanText(data.fullText) || cleanText(data.summary) || sections.map((section) => `${section.heading}. ${section.content}`).join(' ');
   const summary = makeSummary(requestedTopic, requestedSubject, cleanText(data.summary) || rawText);
   const readableSections = ensureReadableSections(requestedTopic, summary, sections, rawText);

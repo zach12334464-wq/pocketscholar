@@ -1,19 +1,21 @@
-import { useLocalSearchParams } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
+import { useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { getCxcSubjectById, isCxcSubjectPackId } from '../lib/cxcSubjects';
+import { addNotebookDocuments, describeNotebookUploadError, extractNotebookDocumentFromAsset } from '../lib/notebook';
 import {
-  OfflineArticle,
-  SubjectPack,
-  SubjectPackTopic,
-  getLibraryArticles,
-  getStoredSubjectPacks,
-  removeSubjectPack,
-  removeUserLibrarySource,
-  saveUserLibrarySource,
+    OfflineArticle,
+    SubjectPack,
+    SubjectPackTopic,
+    getLibraryArticles,
+    getStoredSubjectPacks,
+    removeSubjectPack,
+    removeUserLibrarySource,
+    saveUserLibrarySource,
 } from '../lib/offlineContent';
-import { describeNotebookUploadError, extractNotebookDocumentFromAsset } from '../lib/notebook';
 import { SUBJECT_PACK_DEFINITIONS } from '../lib/subjectPacks';
+import { useAppTheme } from '../lib/themeEngine';
 
 type LibraryView = 'overview' | 'packTopics' | 'packTopic' | 'article';
 
@@ -56,10 +58,11 @@ function formatSavedDate(value: string) {
 }
 
 function getPackIcon(packId: string) {
-  return SUBJECT_PACK_DEFINITIONS.find((pack) => pack.id === packId)?.icon ?? SUBJECT_PACK_DEFINITIONS.find((pack) => pack.baseId === packId)?.icon ?? '•';
+  return getCxcSubjectById(packId)?.icon ?? SUBJECT_PACK_DEFINITIONS.find((pack) => pack.id === packId)?.icon ?? SUBJECT_PACK_DEFINITIONS.find((pack) => pack.baseId === packId)?.icon ?? '•';
 }
 
 export default function LibraryScreen() {
+  const { colors } = useAppTheme();
   const params = useLocalSearchParams<{ packId?: string; topic?: string; nonce?: string }>();
   const [articles, setArticles] = useState<OfflineArticle[]>([]);
   const [packs, setPacks] = useState<SubjectPack[]>([]);
@@ -75,6 +78,45 @@ export default function LibraryScreen() {
     () => articles.filter((article) => article.sourceType === 'document'),
     [articles]
   );
+  const styles = useMemo(
+    () =>
+      StyleSheet.create({
+        container: { flex: 1, backgroundColor: colors.bgPrimary },
+        hero: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 12 },
+        eyebrow: { color: colors.accentSecondary, fontSize: 11, fontWeight: '800', letterSpacing: 1.4, textTransform: 'uppercase' },
+        title: { color: colors.textPrimary, fontSize: 28, fontWeight: '800', marginTop: 8 },
+        subtitle: { color: colors.textTertiary, fontSize: 14, lineHeight: 22, marginTop: 8 },
+        backText: { color: colors.statusErrorText, fontSize: 13, fontWeight: '700' },
+        content: { padding: 18, paddingTop: 8, paddingBottom: 30, gap: 14 },
+        sectionHeader: { flexDirection: 'row', gap: 12, alignItems: 'center', marginBottom: 6 },
+        sectionTitle: { color: colors.textPrimary, fontSize: 18, fontWeight: '700', marginTop: 8 },
+        sectionText: { color: colors.textTertiary, fontSize: 13, lineHeight: 20, marginTop: 4 },
+        uploadError: { color: colors.statusErrorText, fontSize: 12, lineHeight: 18, marginTop: 8 },
+        primaryBtn: { backgroundColor: colors.accentPrimary, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, minWidth: 92, alignItems: 'center' },
+        primaryBtnText: { color: colors.textPrimary, fontSize: 13, fontWeight: '700' },
+        emptyText: { color: colors.textTertiary, fontSize: 13, lineHeight: 20, marginTop: 6 },
+        card: { backgroundColor: colors.cardBg, borderRadius: 20, borderWidth: 1, borderColor: colors.borderSecondary, padding: 14, marginTop: 10, gap: 12 },
+        cardMain: { flex: 1 },
+        cardTitle: { color: colors.textPrimary, fontSize: 16, fontWeight: '700' },
+        cardMeta: { color: colors.textTertiary, fontSize: 13, lineHeight: 20, marginTop: 6 },
+        cardActions: { flexDirection: 'row', gap: 10 },
+        readBtn: { flex: 1, backgroundColor: colors.buttonBg, borderRadius: 14, paddingVertical: 12, alignItems: 'center', borderWidth: 1, borderColor: colors.borderSecondary },
+        readBtnText: { color: colors.textPrimary, fontSize: 13, fontWeight: '700' },
+        secondaryBtn: { backgroundColor: colors.statusErrorBg, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.statusErrorBorder },
+        secondaryBtnText: { color: colors.statusErrorText, fontSize: 13, fontWeight: '700' },
+        topicCard: { backgroundColor: colors.cardBg, borderRadius: 18, borderWidth: 1, borderColor: colors.borderSecondary, padding: 16, marginBottom: 12 },
+        topicCardTitle: { color: colors.textPrimary, fontSize: 16, fontWeight: '700' },
+        topicCardSummary: { color: colors.textTertiary, fontSize: 13, lineHeight: 20, marginTop: 8 },
+        readerContent: { padding: 18, paddingTop: 8, paddingBottom: 30, gap: 14 },
+        readerCard: { backgroundColor: colors.cardBg, borderRadius: 20, borderWidth: 1, borderColor: colors.borderSecondary, padding: 16 },
+        readerSectionTitle: { color: colors.textPrimary, fontSize: 16, fontWeight: '700', marginBottom: 10 },
+        readerBody: { color: colors.textSecondary, fontSize: 14, lineHeight: 22 },
+        readerFact: { color: colors.textSecondary, fontSize: 14, lineHeight: 22, marginTop: 6 },
+      }),
+    [colors]
+  );
+  const cxcPacks = useMemo(() => packs.filter((pack) => isCxcSubjectPackId(pack.id)), [packs]);
+  const subjectPacks = useMemo(() => packs.filter((pack) => !isCxcSubjectPackId(pack.id)), [packs]);
 
   const loadLibrary = useCallback(async () => {
     const [items, storedPacks] = await Promise.all([getLibraryArticles(), getStoredSubjectPacks()]);
@@ -182,6 +224,10 @@ export default function LibraryScreen() {
           sourceType: 'document',
           savedAt: document.addedAt,
         });
+      }
+
+      if (successful.length > 0) {
+        await addNotebookDocuments(successful.map((item) => item.value));
       }
 
       if (failed.length > 0) {
@@ -322,7 +368,7 @@ export default function LibraryScreen() {
         <Text style={styles.eyebrow}>Library</Text>
         <Text style={styles.title}>Your saved study materials</Text>
         <Text style={styles.subtitle}>
-          Downloaded packs and uploaded reading live here. Open any saved topic and read it offline.
+          Downloaded CXC subjects, saved packs, and uploaded reading live here. Open any saved topic and read it offline.
         </Text>
       </View>
 
@@ -341,9 +387,33 @@ export default function LibraryScreen() {
           </TouchableOpacity>
         </View>
 
+        <Text style={styles.sectionTitle}>Subject Library</Text>
+        <Text style={styles.sectionText}>Subjects downloaded from Explore are stored here and used automatically during offline study and chat.</Text>
+        {cxcPacks.length === 0 ? <Text style={styles.emptyText}>No downloaded subject packs yet. Open Explore to preview and download one.</Text> : null}
+        {cxcPacks.map((pack) => (
+          <View key={pack.id} style={styles.card}>
+            <TouchableOpacity style={styles.cardMain} onPress={() => handleOpenPack(pack)}>
+              <Text style={styles.cardTitle}>
+                {getPackIcon(pack.id)} {pack.label}
+              </Text>
+              <Text style={styles.cardMeta}>
+                {pack.topics.length} topics saved • Downloaded {formatSavedDate(pack.downloadedAt)}
+              </Text>
+            </TouchableOpacity>
+            <View style={styles.cardActions}>
+              <TouchableOpacity style={styles.readBtn} onPress={() => handleOpenPack(pack)}>
+                <Text style={styles.readBtnText}>Read</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={() => handleRemovePack(pack.id)}>
+                <Text style={styles.secondaryBtnText}>Remove</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ))}
+
         <Text style={styles.sectionTitle}>Saved packs</Text>
-        {packs.length === 0 ? <Text style={styles.emptyText}>No downloaded subject packs yet. Open Explore to preview and download one.</Text> : null}
-        {packs.map((pack) => (
+        {subjectPacks.length === 0 ? <Text style={styles.emptyText}>No other downloaded subject packs yet. Open Explore to preview and download one.</Text> : null}
+        {subjectPacks.map((pack) => (
           <View key={pack.id} style={styles.card}>
             <TouchableOpacity style={styles.cardMain} onPress={() => handleOpenPack(pack)}>
               <Text style={styles.cardTitle}>
@@ -387,37 +457,3 @@ export default function LibraryScreen() {
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0d0d1a' },
-  hero: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 12 },
-  eyebrow: { color: '#f97316', fontSize: 11, fontWeight: '800', letterSpacing: 1.4, textTransform: 'uppercase' },
-  title: { color: '#ffffff', fontSize: 28, fontWeight: '800', marginTop: 8 },
-  subtitle: { color: '#a0a0b0', fontSize: 14, lineHeight: 22, marginTop: 8 },
-  backText: { color: '#fda4af', fontSize: 13, fontWeight: '700' },
-  content: { padding: 18, paddingTop: 8, paddingBottom: 30, gap: 14 },
-  sectionHeader: { flexDirection: 'row', gap: 12, alignItems: 'center', marginBottom: 6 },
-  sectionTitle: { color: '#ffffff', fontSize: 18, fontWeight: '700', marginTop: 8 },
-  sectionText: { color: '#94a3b8', fontSize: 13, lineHeight: 20, marginTop: 4 },
-  uploadError: { color: '#fecdd3', fontSize: 12, lineHeight: 18, marginTop: 8 },
-  primaryBtn: { backgroundColor: '#e94560', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, minWidth: 92, alignItems: 'center' },
-  primaryBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
-  emptyText: { color: '#94a3b8', fontSize: 13, lineHeight: 20, marginTop: 6 },
-  card: { backgroundColor: '#11162a', borderRadius: 20, borderWidth: 1, borderColor: '#1e1e3a', padding: 14, marginTop: 10, gap: 12 },
-  cardMain: { flex: 1 },
-  cardTitle: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
-  cardMeta: { color: '#a0a0b0', fontSize: 13, lineHeight: 20, marginTop: 6 },
-  cardActions: { flexDirection: 'row', gap: 10 },
-  readBtn: { flex: 1, backgroundColor: '#16213e', borderRadius: 14, paddingVertical: 12, alignItems: 'center', borderWidth: 1, borderColor: '#223156' },
-  readBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
-  secondaryBtn: { backgroundColor: '#2b1020', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#4c1d2f' },
-  secondaryBtnText: { color: '#fecdd3', fontSize: 13, fontWeight: '700' },
-  topicCard: { backgroundColor: '#11162a', borderRadius: 18, borderWidth: 1, borderColor: '#1e1e3a', padding: 16, marginBottom: 12 },
-  topicCardTitle: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
-  topicCardSummary: { color: '#a0a0b0', fontSize: 13, lineHeight: 20, marginTop: 8 },
-  readerContent: { padding: 18, paddingTop: 8, paddingBottom: 30, gap: 14 },
-  readerCard: { backgroundColor: '#11162a', borderRadius: 20, borderWidth: 1, borderColor: '#1e1e3a', padding: 16 },
-  readerSectionTitle: { color: '#ffffff', fontSize: 16, fontWeight: '700', marginBottom: 10 },
-  readerBody: { color: '#e2e8f0', fontSize: 14, lineHeight: 22 },
-  readerFact: { color: '#e2e8f0', fontSize: 14, lineHeight: 22, marginTop: 6 },
-});

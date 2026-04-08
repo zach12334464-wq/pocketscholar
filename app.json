@@ -12,11 +12,20 @@
       "supportsTablet": true
     },
     "android": {
+      "icon": "./assets/logo.png",
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "INTERNET",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE",
+        "INTERNET",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#0d0d1a",
         "foregroundImage": "./assets/logo.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "monochromeImage": "./assets/logo.png"
       },
       "package": "com.pocketscholar.app",
       "edgeToEdgeEnabled": true,
@@ -27,6 +36,7 @@
       "favicon": "./assets/logo.png"
     },
     "plugins": [
+      "./plugins/withOfflineModelDownload",
       "expo-router",
       [
         "expo-build-properties",
@@ -40,12 +50,12 @@
         }
       ],
       [
-        "llama.rn",
+        "./plugins/withLlamaRN.js",
         {
           "enableEntitlements": true,
           "entitlementsProfile": "production",
           "forceCxx20": true,
-          "enableOpenCLAndHexagon": true
+          "enableOpenCLAndHexagon": false
         }
       ],
       [
@@ -54,12 +64,13 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
+          "backgroundColor": "#0d0d1a",
           "dark": {
-            "backgroundColor": "#000000"
+            "backgroundColor": "#0d0d1a"
           }
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true,
@@ -68,14 +79,12 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "2ebc17e7-0e03-4aef-af0a-7b921858c844"
+        "projectId": "8429b0d1-240f-46db-bed2-78a82f46f357"
       }
     },
     "runtimeVersion": {
       "policy": "appVersion"
     },
-    "updates": {
-      "url": "https://u.expo.dev/2ebc17e7-0e03-4aef-af0a-7b921858c844"
-    }
+    "owner": "aideninit"
   }
 }

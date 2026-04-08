@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export const DAILY_CHAT_LIMIT = 50;
+export const CHAT_LIMIT_DISABLED = true;
+export const DAILY_CHAT_LIMIT = CHAT_LIMIT_DISABLED ? 9999 : 50;
 export const DAILY_QUIZ_LIMIT = 50;
 export const DAILY_TOTAL_LIMIT = DAILY_CHAT_LIMIT + DAILY_QUIZ_LIMIT;
 export const CHAT_AD_REWARD = 5;
@@ -102,6 +103,10 @@ export async function getUsageSnapshot() {
 }
 
 export async function consumeChatCredit() {
+  if (CHAT_LIMIT_DISABLED) {
+    return getUsageSnapshot();
+  }
+
   return updateUsageState((state) => ({
     ...state,
     chatUsed: state.chatUsed + 1,
@@ -109,6 +114,10 @@ export async function consumeChatCredit() {
 }
 
 export async function rewardChatCredits(amount = CHAT_AD_REWARD) {
+  if (CHAT_LIMIT_DISABLED) {
+    return getUsageSnapshot();
+  }
+
   return updateUsageState((state) => ({
     ...state,
     chatBonus: state.chatBonus + amount,
@@ -116,6 +125,10 @@ export async function rewardChatCredits(amount = CHAT_AD_REWARD) {
 }
 
 export async function canUseChatOnline() {
+  if (CHAT_LIMIT_DISABLED) {
+    return true;
+  }
+
   const snapshot = await getUsageSnapshot();
   return snapshot.chatRemaining > 0;
 }

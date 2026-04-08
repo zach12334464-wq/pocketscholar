@@ -6,6 +6,7 @@ dist/
 web-build/
 android/
 ios/
+.trunk/
 *.log
 npm-debug.*
 yarn-debug.*

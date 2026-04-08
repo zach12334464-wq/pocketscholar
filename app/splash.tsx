@@ -1,7 +1,8 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Image, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { resetOnDeviceMiniModelGateForSession } from '../lib/onDeviceMiniModel';
+import { getSignedInStartupRoute } from '../lib/startupRouting';
 import { supabase } from '../lib/supabase';
 
 const SPLASH_DURATION_MS = 2500;
@@ -30,6 +31,7 @@ export function SplashExperience({ onComplete, navigateOnComplete = true }: Spla
 
   const navigateNext = useCallback(async () => {
     try {
+      resetOnDeviceMiniModelGateForSession();
       const {
         data: { session },
       } = await supabase.auth.getSession();
@@ -41,15 +43,9 @@ export function SplashExperience({ onComplete, navigateOnComplete = true }: Spla
         return;
       }
 
-      const onboardingComplete = await AsyncStorage.getItem('onboarding_complete');
+      const nextRoute = await getSignedInStartupRoute();
       if (!mountedRef.current) return;
-
-      if (onboardingComplete === 'true') {
-        router.replace('/' as never);
-        return;
-      }
-
-      router.replace('/onboarding' as never);
+      router.replace(nextRoute as never);
     } catch {
       if (mountedRef.current) {
         router.replace('/auth' as never);

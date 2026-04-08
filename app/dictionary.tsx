@@ -1,6 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { FlatList, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { FlatList, KeyboardAvoidingView, Platform, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAppTheme } from '../lib/themeEngine';
 
 const DICTIONARY_DATA = require('../assets/dictionary.json') as Record<string, string>;
 
@@ -14,6 +15,7 @@ type DictionaryItem = {
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 const SEARCH_LIMIT = 100;
+const KEYBOARD_OFFSET = Platform.select({ ios: 0, android: 0, default: 0 });
 
 const ALL_WORDS: DictionaryItem[] = Object.entries(DICTIONARY_DATA)
   .map(([word, meaning]) => ({
@@ -71,10 +73,12 @@ function DictionaryRow({
   item,
   active,
   onPress,
+  styles,
 }: {
   item: DictionaryItem;
   active: boolean;
   onPress: (item: DictionaryItem) => void;
+  styles: any;
 }) {
   return (
     <TouchableOpacity style={[styles.wordCard, active && styles.wordCardActive]} onPress={() => onPress(item)}>
@@ -90,6 +94,7 @@ function DictionaryRow({
 }
 
 export default function DictionaryScreen() {
+  const { colors } = useAppTheme();
   const [query, setQuery] = useState('');
   const [selectedEntry, setSelectedEntry] = useState<DictionaryItem | null>(null);
   const [activeLetter, setActiveLetter] = useState('A');
@@ -100,9 +105,143 @@ export default function DictionaryScreen() {
   const normalizedQuery = deferredQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;
 
-  const filteredWords = useMemo(() => getSearchResults(normalizedQuery), [normalizedQuery]);
-  const browseWords = useMemo(() => WORDS_BY_LETTER.get(activeLetter) ?? [], [activeLetter]);
-  const visibleWords = isSearching ? filteredWords : browseWords;
+  const browseWords = isSearching
+    ? getSearchResults(normalizedQuery)
+    : WORDS_BY_LETTER.get(activeLetter) ?? [];
+  const visibleWords = browseWords;
+
+  const styles = useMemo(() => StyleSheet.create({
+    container: { flex: 1, backgroundColor: colors.bgPrimary },
+    fixedHeader: {
+      paddingHorizontal: 18,
+      paddingTop: 16,
+      paddingBottom: 14,
+      backgroundColor: colors.cardBg,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.borderDefault,
+    },
+    headerRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
+    heroCopy: { flex: 1, paddingRight: 8 },
+    eyebrow: { color: colors.accentPrimary, fontSize: 11, fontWeight: '800', letterSpacing: 1.6, textTransform: 'uppercase' },
+    heroTitle: { color: colors.textPrimary, fontSize: 26, fontWeight: '800', marginTop: 6 },
+    heroText: { color: colors.textSecondary, fontSize: 14, lineHeight: 21, marginTop: 8 },
+    searchToggle: {
+      backgroundColor: colors.cardBg,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.borderSecondary,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      marginTop: 4,
+    },
+    searchToggleText: { color: colors.textPrimary, fontSize: 13, fontWeight: '700' },
+    searchRow: { flexDirection: 'row', gap: 10, marginTop: 14 },
+    input: {
+      flex: 1,
+      backgroundColor: colors.cardBg,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.borderDefault,
+      color: colors.textPrimary,
+      fontSize: 15,
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+    },
+    clearBtn: {
+      backgroundColor: colors.cardBg,
+      borderRadius: 14,
+      paddingHorizontal: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      borderColor: colors.borderDefault,
+    },
+    clearBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
+    alphabetRail: {
+      maxHeight: 46,
+      backgroundColor: colors.bgPrimary,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.borderDefault,
+    },
+    alphabetContent: { paddingHorizontal: 12, paddingVertical: 8, gap: 6 },
+    letterChip: {
+      width: 32,
+      height: 32,
+      borderRadius: 10,
+      backgroundColor: colors.cardBg,
+      borderWidth: 1,
+      borderColor: colors.borderDefault,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    letterChipActive: { backgroundColor: colors.accentPrimary, borderColor: colors.accentPrimary },
+    letterChipDisabled: { opacity: 0.35 },
+    letterChipText: { color: colors.textSecondary, fontSize: 11, fontWeight: '700' },
+    letterChipTextActive: { color: colors.textPrimary },
+    summaryRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, flexWrap: 'wrap' },
+    summaryPill: {
+      borderRadius: 999,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      backgroundColor: colors.cardBg,
+      borderWidth: 1,
+      borderColor: colors.borderSecondary,
+    },
+    summaryPillText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
+    featuredCard: {
+      marginHorizontal: 16,
+      marginBottom: 10,
+      backgroundColor: colors.cardBg,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.borderSecondary,
+      padding: 16,
+    },
+    featuredHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+    featuredLabel: { color: colors.accentPrimary, fontSize: 11, fontWeight: '800', letterSpacing: 1.2, textTransform: 'uppercase' },
+    featuredMeta: { color: colors.textTertiary, fontSize: 12, fontWeight: '700' },
+    featuredWord: { color: colors.textPrimary, fontSize: 24, fontWeight: '800' },
+    featuredMeaning: { color: colors.textSecondary, fontSize: 15, lineHeight: 23, marginTop: 12 },
+    featuredActions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14, flexWrap: 'wrap' },
+    copyBtn: { borderRadius: 12, backgroundColor: colors.cardBg, borderWidth: 1, borderColor: colors.borderSecondary, paddingHorizontal: 14, paddingVertical: 10 },
+    copyBtnText: { color: colors.textPrimary, fontSize: 12, fontWeight: '700' },
+    copyFeedback: { color: colors.textTertiary, fontSize: 12, fontWeight: '700' },
+    infoCard: {
+      marginHorizontal: 16,
+      marginBottom: 10,
+      backgroundColor: colors.cardBg,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.borderDefault,
+      padding: 16,
+    },
+    infoTitle: { color: colors.textPrimary, fontSize: 15, fontWeight: '700' },
+    infoText: { color: colors.textTertiary, fontSize: 13, lineHeight: 20, marginTop: 6 },
+    recentSection: { marginBottom: 10 },
+    recentTitle: { color: colors.textPrimary, fontSize: 14, fontWeight: '700', marginHorizontal: 16, marginBottom: 10 },
+    recentContent: { paddingHorizontal: 16, gap: 8 },
+    recentChip: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: colors.cardBg, borderWidth: 1, borderColor: colors.borderSecondary },
+    recentChipActive: { backgroundColor: colors.cardBg, borderColor: colors.accentPrimary },
+    recentChipText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
+    recentChipTextActive: { color: colors.textPrimary },
+    listContent: { paddingBottom: 32, gap: 10 },
+    wordCard: {
+      marginHorizontal: 16,
+      backgroundColor: colors.cardBg,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: colors.borderDefault,
+      padding: 16,
+    },
+    wordCardActive: { borderColor: colors.accentPrimary, backgroundColor: colors.cardBg },
+    wordCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+    wordCardWord: { color: colors.textPrimary, fontSize: 17, fontWeight: '800' },
+    wordCardBadge: { color: colors.accentPrimary, fontSize: 12, fontWeight: '700' },
+    wordCardMeaning: { color: colors.textSecondary, fontSize: 14, lineHeight: 21 },
+    emptyState: { paddingHorizontal: 24, paddingVertical: 40, alignItems: 'center' },
+    emptyTitle: { color: '#ffffff', fontSize: 18, fontWeight: '700' },
+    emptyText: { color: colors.textTertiary, fontSize: 13, lineHeight: 20, marginTop: 8, textAlign: 'center' },
+  }), [colors]);
 
   useEffect(() => {
     if (isSearching) {
@@ -174,20 +313,22 @@ export default function DictionaryScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['bottom']}>
-      <FlatList
-        data={visibleWords}
-        keyExtractor={(item) => item.word}
-        renderItem={({ item }) => (
-          <DictionaryRow
-            item={item}
-            active={selectedEntry?.word === item.word}
-            onPress={setSelectedEntry}
-          />
-        )}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.listContent}
-        ListHeaderComponent={
-          <>
+      <KeyboardAvoidingView style={styles.container} behavior="padding" keyboardVerticalOffset={KEYBOARD_OFFSET}>
+        <FlatList
+          data={visibleWords}
+          keyExtractor={(item) => item.word}
+          renderItem={({ item }) => (
+            <DictionaryRow
+              item={item}
+              active={selectedEntry?.word === item.word}
+              onPress={setSelectedEntry}
+              styles={styles}
+            />
+          )}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.listContent}
+          ListHeaderComponent={
+            <>
             <View style={styles.fixedHeader}>
               <View style={styles.headerRow}>
                 <View style={styles.heroCopy}>
@@ -329,148 +470,16 @@ export default function DictionaryScreen() {
                 />
               </View>
             ) : null}
-          </>
-        }
-        ListEmptyComponent={
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyTitle}>No matches found</Text>
-            <Text style={styles.emptyText}>Try another spelling or a simpler search word.</Text>
-          </View>
-        }
-      />
+            </>
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No matches found</Text>
+              <Text style={styles.emptyText}>Try another spelling or a simpler search word.</Text>
+            </View>
+          }
+        />
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0d0d1a' },
-  fixedHeader: {
-    paddingHorizontal: 18,
-    paddingTop: 16,
-    paddingBottom: 14,
-    backgroundColor: '#12182f',
-    borderBottomWidth: 1,
-    borderBottomColor: '#1e1e3a',
-  },
-  headerRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
-  heroCopy: { flex: 1, paddingRight: 8 },
-  eyebrow: { color: '#f97316', fontSize: 11, fontWeight: '800', letterSpacing: 1.6, textTransform: 'uppercase' },
-  heroTitle: { color: '#ffffff', fontSize: 26, fontWeight: '800', marginTop: 6 },
-  heroText: { color: '#a0a0b0', fontSize: 14, lineHeight: 21, marginTop: 8 },
-  searchToggle: {
-    backgroundColor: '#16213e',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#223156',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginTop: 4,
-  },
-  searchToggleText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
-  searchRow: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  input: {
-    flex: 1,
-    backgroundColor: '#11162a',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#1e1e3a',
-    color: '#ffffff',
-    fontSize: 15,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  clearBtn: {
-    backgroundColor: '#16213e',
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#1e1e3a',
-  },
-  clearBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
-  alphabetRail: {
-    maxHeight: 46,
-    backgroundColor: '#0d0d1a',
-    borderBottomWidth: 1,
-    borderBottomColor: '#1e1e3a',
-  },
-  alphabetContent: { paddingHorizontal: 12, paddingVertical: 8, gap: 6 },
-  letterChip: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: '#11162a',
-    borderWidth: 1,
-    borderColor: '#1e1e3a',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  letterChipActive: { backgroundColor: '#e94560', borderColor: '#e94560' },
-  letterChipDisabled: { opacity: 0.35 },
-  letterChipText: { color: '#cbd5e1', fontSize: 11, fontWeight: '700' },
-  letterChipTextActive: { color: '#ffffff' },
-  summaryRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, flexWrap: 'wrap' },
-  summaryPill: {
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    backgroundColor: '#16213e',
-    borderWidth: 1,
-    borderColor: '#223156',
-  },
-  summaryPillText: { color: '#dbe4ff', fontSize: 12, fontWeight: '700' },
-  featuredCard: {
-    marginHorizontal: 16,
-    marginBottom: 10,
-    backgroundColor: '#11162a',
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#223156',
-    padding: 16,
-  },
-  featuredHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  featuredLabel: { color: '#e94560', fontSize: 11, fontWeight: '800', letterSpacing: 1.2, textTransform: 'uppercase' },
-  featuredMeta: { color: '#94a3b8', fontSize: 12, fontWeight: '700' },
-  featuredWord: { color: '#ffffff', fontSize: 24, fontWeight: '800' },
-  featuredMeaning: { color: '#dbe4ff', fontSize: 15, lineHeight: 23, marginTop: 12 },
-  featuredActions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14, flexWrap: 'wrap' },
-  copyBtn: { borderRadius: 12, backgroundColor: '#16213e', borderWidth: 1, borderColor: '#223156', paddingHorizontal: 14, paddingVertical: 10 },
-  copyBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
-  copyFeedback: { color: '#94a3b8', fontSize: 12, fontWeight: '700' },
-  infoCard: {
-    marginHorizontal: 16,
-    marginBottom: 10,
-    backgroundColor: '#11162a',
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#1e1e3a',
-    padding: 16,
-  },
-  infoTitle: { color: '#ffffff', fontSize: 15, fontWeight: '700' },
-  infoText: { color: '#94a3b8', fontSize: 13, lineHeight: 20, marginTop: 6 },
-  recentSection: { marginBottom: 10 },
-  recentTitle: { color: '#ffffff', fontSize: 14, fontWeight: '700', marginHorizontal: 16, marginBottom: 10 },
-  recentContent: { paddingHorizontal: 16, gap: 8 },
-  recentChip: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: '#11162a', borderWidth: 1, borderColor: '#223156' },
-  recentChipActive: { backgroundColor: '#1a2443', borderColor: '#e94560' },
-  recentChipText: { color: '#dbe4ff', fontSize: 12, fontWeight: '700' },
-  recentChipTextActive: { color: '#ffffff' },
-  listContent: { paddingBottom: 32, gap: 10 },
-  wordCard: {
-    marginHorizontal: 16,
-    backgroundColor: '#12182f',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#1e1e3a',
-    padding: 16,
-  },
-  wordCardActive: { borderColor: '#e94560', backgroundColor: '#171f36' },
-  wordCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  wordCardWord: { color: '#ffffff', fontSize: 17, fontWeight: '800' },
-  wordCardBadge: { color: '#fda4af', fontSize: 12, fontWeight: '700' },
-  wordCardMeaning: { color: '#cbd5e1', fontSize: 14, lineHeight: 21 },
-  emptyState: { paddingHorizontal: 24, paddingVertical: 40, alignItems: 'center' },
-  emptyTitle: { color: '#ffffff', fontSize: 18, fontWeight: '700' },
-  emptyText: { color: '#94a3b8', fontSize: 13, lineHeight: 20, marginTop: 8, textAlign: 'center' },
-});
