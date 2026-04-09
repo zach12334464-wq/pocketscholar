@@ -15,26 +15,21 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install
+
+      - name: Install EAS CLI
+        run: npm install -g eas-cli
 
       - name: Build APK
-        uses: expo/expo-github-action@v8
-        with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-          project-path: '.'
-          command: eas build --platform android --profile preview --non-interactive --no-wait
-
-      - name: Download APK
-        id: download-artifact
-        uses: expo/expo-github-action@v8
-        with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-          command: eas build:list --platform android --profile preview --json --non-interactive
+        run: eas build --local --platform android --profile preview --non-interactive
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
 
