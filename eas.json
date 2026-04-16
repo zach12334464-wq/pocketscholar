@@ -7,6 +7,7 @@
       "developmentClient": true,
       "distribution": "internal",
       "env": {
+        "GRADLE_OPTS": "-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=2048m -XX:+UseG1GC -XX:+HeapDumpOnOutOfMemoryError",
         "EXPO_PUBLIC_SUPABASE_URL": "https://qbfrbynvwijstnfpbxmy.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_ZfV8HAqkeZJWJ3TJkeQzWw_Ff8AKERf",
         "EXPO_PUBLIC_MINI_MODEL_URL": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
@@ -20,6 +21,7 @@
     "preview": {
       "distribution": "internal",
       "env": {
+        "GRADLE_OPTS": "-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=2048m -XX:+UseG1GC -XX:+HeapDumpOnOutOfMemoryError",
         "EXPO_PUBLIC_SUPABASE_URL": "https://qbfrbynvwijstnfpbxmy.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_ZfV8HAqkeZJWJ3TJkeQzWw_Ff8AKERf",
         "EXPO_PUBLIC_MINI_MODEL_URL": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
@@ -35,6 +37,7 @@
     },
     "production": {
       "env": {
+        "GRADLE_OPTS": "-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=2048m -XX:+UseG1GC -XX:+HeapDumpOnOutOfMemoryError",
         "EXPO_PUBLIC_SUPABASE_URL": "https://qbfrbynvwijstnfpbxmy.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_ZfV8HAqkeZJWJ3TJkeQzWw_Ff8AKERf",
         "EXPO_PUBLIC_GROQ_API_KEY": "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",

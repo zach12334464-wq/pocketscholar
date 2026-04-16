@@ -36,6 +36,7 @@
       "favicon": "./assets/logo.png"
     },
     "plugins": [
+      "./plugins/withLlamaLintFix",
       "./plugins/withOfflineModelDownload",
       "expo-router",
       [

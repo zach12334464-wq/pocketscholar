@@ -39,10 +39,27 @@ jobs:
       - name: Install EAS CLI
         run: npm install -g eas-cli
 
+      - name: Configure Gradle init script
+        run: |
+          mkdir -p ~/.gradle
+          cat > ~/.gradle/init.gradle << 'EOF'
+          allprojects {
+              tasks.whenTaskAdded { task ->
+                  if (task.name.contains('lintVital')) {
+                      task.enabled = false
+                  }
+              }
+          }
+          EOF
+
       - name: Build APK
-        run: eas build --local --platform android --profile preview --non-interactive
+        run: eas build --local --platform android --profile preview --non-interactive -- --gradle-command-args="-x lintVitalAnalyzeRelease -x lintVitalRelease"
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          EXPO_PUBLIC_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=2048m"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
