@@ -27,11 +27,11 @@ module.exports = function withLlamaLintFix(config) {
     if (!config.modResults.contents.includes('llama.rn lint fix')) {
       config.modResults.contents += `
 // llama.rn lint fix
-subprojects {
-  afterEvaluate {
-    if (it.name == 'llama.rn') {
-      it.tasks.matching { it.name.contains('lintVital') }.configureEach {
-        it.enabled = false
+subprojects { subproject ->
+  if (subproject.name == 'llama.rn') {
+    subproject.tasks.configureEach { task ->
+      if (task.name.contains('lintVital')) {
+        task.enabled = false
       }
     }
   }
