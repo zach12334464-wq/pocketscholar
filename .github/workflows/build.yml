@@ -53,7 +53,7 @@ jobs:
           EOF
 
       - name: Build APK
-        run: eas build --local --platform android --profile preview --non-interactive -- --gradle-command-args="-x lintVitalAnalyzeRelease -x lintVitalRelease"
+        run: eas build --local --platform android --profile preview --non-interactive
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EXPO_PUBLIC_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
