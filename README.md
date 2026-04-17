@@ -1,125 +1,100 @@
 # PocketScholar 🚀
 
-PocketScholar is an Expo/React Native app for students featuring **offline AI chat**, quizzes, offline content library, and more. Works fully offline with on-device Gemma-2-2B model + online Groq/Gemini APIs.
+> The AI study companion built for Caribbean CSEC students — works fully offline, no internet required.
+
+PocketScholar runs a real AI model on your device (Gemma 2B) so students in low-connectivity areas can still get help with their studies. When online, it upgrades to Groq/Gemini APIs for faster, smarter responses.
+
+---
 
 ## 🎯 Features
-- **Offline AI Chat** (Notebook/Ask modes) with Gemma 2B model
-- **Offline Quizzes** with subject packs (math, science, history)
-- **Explore Library** - Downloadable offline textbooks/subjects  
-- **Supabase Auth** + cloud sync
-- **Model Auto-Download** on first launch (2.1GB)
-- Preview/production EAS builds
+
+- **Offline AI Chat** — Notebook & Ask modes powered by on-device Gemma 2B model
+- **Voice Input** — Press the mic, speak your question, it transcribes and sends automatically
+- **Offline Quizzes** — Subject packs for Math, Science, History and more
+- **Explore Library** — Download textbooks and subject content for offline use
+- **Spaced Repetition Memory** — AI remembers what you've studied and quizzes you smartly
+- **Supabase Auth** — Secure login with cloud sync across devices
+- **Model Auto-Download** — Gemma 2B model downloads automatically on first launch (2.1GB)
+- **Fallback Intelligence** — Seamlessly switches between on-device and Groq API based on connectivity
+
+---
+
+## 🧠 Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Framework | React Native + Expo SDK 54 |
+| Language | TypeScript |
+| On-device AI | llama.rn + Gemma 2B (quantized) |
+| Online AI | Groq API (llama-3.3-70b) + Gemini |
+| Auth & DB | Supabase |
+| Content API | Custom REST API (Render) — 11 aggregated sources |
+| Local Storage | AsyncStorage |
+| Build | EAS Build (preview + production profiles) |
+
+---
 
 ## 🚀 Quick Start (Local Development)
 
 ### 1. Install Dependencies
-```bash
-npm install
-```
 
-### 2. Setup API Keys (Required for Online AI)
-1. Get keys:
-   - [Groq API Key](https://console.groq.com/keys) (free tier)
-   - [Google Gemini API Key](https://aistudio.google.com/app/apikey)
-2. Create `.env.local`:
-```
+\`\`\`bash
+npm install
+\`\`\`
+
+### 2. Setup API Keys
+Get your free keys:
+- Groq API Key
+- Google Gemini API Key
+
+Create \`.env.local\`:
+
+\`\`\`env
 EXPO_PUBLIC_GROQ_API_KEY=your_groq_key_here
 EXPO_PUBLIC_GEMINI_API_KEY=your_gemini_key_here
-```
-3. Add to `eas.json` preview env (see Preview Builds below)
+\`\`\`
 
-### 3. Run Development Server
-```bash
+### 3. Start Development Server
+
+\`\`\`bash
 npx expo start
-```
-- Android emulator: `a`
-- iOS simulator: `i`  
-- Tunnel (phone): `npx expo start --tunnel`
+\`\`\`
 
-**First Launch:** App auto-downloads 2.1GB Gemma model (~5-10min on WiFi).
+---
 
-## 🔧 Preview Builds (APK)
+## 📦 Building the APK
+### Preview Build (APK)
 
-### Update eas.json env with your keys:
-```json
-\"preview\": {
-  \"distribution\": \"internal\",
-  \"env\": {
-    \"EXPO_PUBLIC_MINI_MODEL_URL\": \"https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf\",
-    \"EXPO_PUBLIC_MINI_MODEL_FILENAME\": \"gemma-2-2b-it-Q4_K_M.gguf\",
-    \"EXPO_PUBLIC_GROQ_API_KEY\": \"gsk_your_actual_groq_key\",
-    \"EXPO_PUBLIC_GEMINI_API_KEY\": \"your_actual_gemini_key\"
-  },
-  ...
-}
-```
+\`\`\`bash
+eas build -p android --profile preview
+\`\`\`
 
-### Build APK:
-```bash
-npx eas-cli build --platform android --profile preview
-```
-**Note:** EAS login required first: `npx eas-cli login`
+### Production Build
 
-Download APK from [Expo dashboard](https://expo.dev) → Install on phone.
+\`\`\`bash
+eas build -p android --profile production
+\`\`\`
 
-## 📱 Usage Guide
+Note: First launch will prompt a 2.1GB model download over WiFi. Subsequent launches are fully offline.
 
-### On First Launch
-1. **Splash Screen** → Auth (Supabase email/password)
-2. **Download Screen** auto-shows if model not downloaded
-3. **Onboarding** → Main app
+---
 
-### Core Features
-| Screen | Icon | Description |
-|--------|------|-------------|
-| **Chat** ☆ | Notebook | Offline AI notebook |
-| **Ask** ◉ | Q&A | Online/offline AI questions |
-| **Quiz** ⊞ | Practice | Offline subject quizzes |
-| **Explore** ◎ | Library | Download subjects/books |
-| **Library** ◣ | Offline | Saved content |
-| **Settings** ⚙️ | Config | Model updates, sign out |
+## 🏗️ Architecture
 
-### Offline Mode
-- Toggle via `expo start --offline`
-- All features work (slower AI generation)
+\`\`\`text
+PocketScholar
+├── On-device AI (llama.rn + Gemma 2B)   ← offline mode
+├── Groq API (llama-3.3-70b-versatile)    ← online fallback
+├── Custom Content API (Render)            ← 11 knowledge sources
+├── Supabase                               ← auth + cloud sync
+└── AsyncStorage                           ← local persistence
+\`\`\`
 
-## 🛠 Troubleshooting
+---
 
-**Download screen not showing?**
-- Already fixed: `splash.tsx` → `getSignedInStartupRoute()` → checks `checkModelDownloaded()` → `/offline-ai-setup`
-- Delete model: `rm -rf ~/Library/Developer/CoreSimulator/Devices/*/data/Containers/Data/Application/*/Documents/models/` (iOS sim)
-
-**Model download fails:**
-- Check WiFi/storage space (2.1GB)
-- Manual trigger: `/offline-ai-setup`
-
-**Build errors:**
-```bash
-npx expo install --fix
-eas build:clear-cache
-```
-
-## 📚 Scripts
-```bash
-npm start                    # Dev server
-npm run eas:build:apk       # Preview APK  
-npm run android:offline     # Android offline
-npm run start:phone         # Tunnel for phone
-```
-
-## 🔒 Environment Variables
-| Var | Source | Purpose |
-|-----|--------|---------|
-| `EXPO_PUBLIC_GROQ_API_KEY` | Groq | Fast online inference |
-| `EXPO_PUBLIC_GEMINI_API_KEY` | Gemini | Online AI backup |
-| `EXPO_SUPABASE_URL` | Supabase | Auth (auto-config) |
-| `EXPO_SUPABASE_ANON_KEY` | Supabase | Auth (auto-config) |
-
-## 🤝 Contributing
-1. Fork → Clone → `npm install`
-2. Dev: `npx expo start`
-3. APK: `npm run eas:build:apk` 
-4. PR with feature branch
+## 🌍 Built For
+Caribbean and Jamaican CSEC students who deserve access to AI-powered study tools — regardless of their internet connection.
+Built by CXI13 🇯🇲
 
 ## 📄 License
 MIT
